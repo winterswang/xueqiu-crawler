@@ -52,6 +52,10 @@ DAILY_LOG.md
 data/*.db
 data/*.sqlite3
 data/*.bak
+*.bak-*
+
+# 基线冻结本地备份补丁（含已删日报内容，勿入公开仓）
+docs/migration/baseline-*
 
 # 运行期锁文件（勿提交）
 .cron_running.lock
