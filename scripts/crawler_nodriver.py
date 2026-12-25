@@ -621,7 +621,11 @@ class XueqiuCrawlerNodriver:
         # 详情标题优先，但它可能是站点栏目（`雪球-聪明的投资者都在这里`）或
         # 列表占位符（`展开`）—— 那种情况下退回列表标题，而不是把站点栏目标题
         # 当成文章标题存下来（2026-10-09：index.json 里 7 条这样的标题）。
-        title = resolve_title(detail.get('title'), article.get('title'))
+        title = resolve_title(
+            detail.get('title'),
+            article.get('title'),
+            detail.get('body_title', ''),
+        )
         if title.startswith('回复@'):
             self.logger.info(f"跳过回复: {title[:30]}...")
             return False

@@ -351,3 +351,64 @@ def test_zero_second_precheck_runs_before_the_adapter(monkeypatch):
 
     assert calls == [], "冷却期不该调用适配器（那次调用注定被拦、还要白等 45 秒）"
     assert out["cooldown"] is True
+    assert out["body_title"] == ""
+
+
+def test_adapter_extracts_body_h1_as_body_title(monkeypatch):
+    content = (
+        "# 2500 亿扫货英伟达！SpaceX 的算力豪赌能成吗？\n\n来源：雪球App\n正文内容"
+    )
+    monkeypatch.setattr(scripts.opencli_extractor, "is_article_available", lambda: True)
+    monkeypatch.setattr(
+        scripts.opencli_extractor, "in_cooldown", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(
+        scripts.opencli_extractor,
+        "_run",
+        lambda *a, **kw: _completed(
+            0,
+            stdout=json.dumps(
+                [
+                    {
+                        "url": "https://xueqiu.com/6249637706/422186884",
+                        "title": "雪球-聪明的投资者都在这里",
+                        "content": content,
+                    }
+                ]
+            ),
+        ),
+    )
+    _no_sleep(monkeypatch)
+
+    detail = scripts.opencli_extractor.get_article_content(
+        "https://xueqiu.com/6249637706/422186884"
+    )
+
+    assert detail["body_title"] == "2500 亿扫货英伟达！SpaceX 的算力豪赌能成吗？"
+    assert detail["waf_detected"] is False
+
+
+def test_browser_fallback_extracts_body_h1_as_body_title(monkeypatch):
+    outputs = iter(
+        [
+            json.dumps({"page": "abc"}),
+            "雪球-聪明的投资者都在这里",
+            json.dumps({"content": "# 浏览器通道真标题\n\n正文"}),
+        ]
+    )
+    monkeypatch.setattr(
+        scripts.opencli_extractor, "is_article_available", lambda: False
+    )
+    monkeypatch.setattr(
+        scripts.opencli_extractor, "in_cooldown", lambda *_a, **_k: False
+    )
+    monkeypatch.setattr(
+        scripts.opencli_extractor,
+        "_run",
+        lambda *a, **kw: _completed(0, stdout=next(outputs)),
+    )
+    _no_sleep(monkeypatch)
+
+    detail = scripts.opencli_extractor.get_article_content("https://xueqiu.com/1/1")
+
+    assert detail["body_title"] == "浏览器通道真标题"

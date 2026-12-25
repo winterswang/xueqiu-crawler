@@ -52,6 +52,29 @@ SYNC_STATE_FILE = DATA_DIR / ".ima_raw_sync_state.json"
 # 改为从 KB 名称「雪球内容数据」现查得到的有效 id，并支持环境变量覆盖。
 KB_ID = os.environ.get("XQ_IMA_KB_ID") or "ima_kb_4VpLwCI5"  # 雪球内容数据
 KB_NAME = "雪球内容数据"
+DEFAULT_KB_TITLE_PREFIX = "[价值日报] "
+
+
+def get_kb_title_prefix() -> str:
+    """读取 IMA KB 上传标题前缀（W-03）。
+
+    区分「未设置」（走默认 ``[价值日报] ``）与「显式置空 ``""``」（回退无前缀）。
+    """
+    return os.environ.get("XQ_KB_TITLE_PREFIX", DEFAULT_KB_TITLE_PREFIX)
+
+
+def build_upload_title(
+    user_id: str,
+    title: str,
+    prefix: str | None = None,
+) -> str:
+    """构造上传到 IMA 知识库的文档标题，支持通过 XQ_KB_TITLE_PREFIX 开关/回退。"""
+    active_prefix = get_kb_title_prefix() if prefix is None else prefix
+    clean_title = title
+    if active_prefix and clean_title.startswith(active_prefix):
+        clean_title = clean_title[len(active_prefix) :]
+    base = f"[{user_id}] {clean_title}"
+    return f"{active_prefix}{base}" if active_prefix else base
 
 
 def load_sync_state() -> dict:
@@ -259,10 +282,10 @@ def main():
             skip += 1
             continue
 
-        # 提取标题：加上作者ID作为前缀方便分类
+        # 提取标题：加上 KB 前缀（W-03）与作者ID方便分类检索
         user_id = fpath.parent.name
         title = extract_article_title(fpath)
-        upload_title = f"[{user_id}] {title}"
+        upload_title = build_upload_title(user_id, title)
 
         # 复制到临时目录（IMA需要.txt后缀识别为纯文本）
         tmp_name = fpath.name.replace('.md', '.txt')

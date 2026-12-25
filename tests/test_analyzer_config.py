@@ -105,3 +105,12 @@ def test_analyzer_does_not_read_a_model_env_override(clean_env, monkeypatch):
 
     assert analyzer.model_name == _EXPECTED_MODEL
     assert resolve_model() == _EXPECTED_MODEL
+
+
+def test_analysis_max_content_chars_upgraded_to_16000(clean_env):
+    """T3-4：长文字符上限从 8000 升至 16000，确保 ArticleAnalyzer 同步生效。"""
+    cfg = _config()
+    assert cfg["analysis"]["max_content_chars"] == 16000
+
+    analyzer = ArticleAnalyzer(api_key="", config=cfg)
+    assert analyzer.max_content_chars == 16000

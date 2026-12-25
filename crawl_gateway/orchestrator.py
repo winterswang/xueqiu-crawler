@@ -85,6 +85,7 @@ class Orchestrator:
         new_articles = 0
         saved_articles = 0
         blocked_articles = 0
+        skip_reasons: dict[str, int] = {}
 
         for task_spec in tasks:
             task_id = self._store.create_task(
@@ -109,8 +110,10 @@ class Orchestrator:
             # 与上面的状态归类无关：被拦篇数是独立的观测量（BLOCKED_WAF 走 else
             # 分支计入 failed，同时这里也把它记进 blocked_articles）。
             blocked_articles += result.blocked_articles
+            for reason, count in result.skip_reasons:
+                skip_reasons[reason] = skip_reasons.get(reason, 0) + int(count)
 
-        return {
+        summary: dict[str, object] = {
             "successful": successful,
             "failed": failed,
             "skipped": skipped,
@@ -118,6 +121,9 @@ class Orchestrator:
             "saved_articles": saved_articles,
             "blocked_articles": blocked_articles,
         }
+        if skip_reasons:
+            summary["skip_reasons"] = dict(sorted(skip_reasons.items()))
+        return summary
 
     @staticmethod
     def _job_status(

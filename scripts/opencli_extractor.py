@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 # 这里原先自己维护一份 _ERROR_PAGE_PATTERNS：比 crawler_nodriver 那份少两项
 # （滑动验证 / 请按住滑块）、多一项 "405"，而且 "405" 是当正文子串匹配的 ——
 # 任何开头 500 字里出现 405 的正常文章都会被误判成错误页并重试。
+from scripts.title_guard import extract_body_h1  # noqa: E402
 from scripts.waf_bridge import looks_like_waf_content  # noqa: E402
 from xueqiu_analyzer.opencli_call_logger import record_opencli_call  # noqa: E402
 from xueqiu_analyzer.opencli_cooldown import in_cooldown  # noqa: E402
@@ -254,12 +255,13 @@ def get_article_content(
         return {
             "url": url,
             "title": "",
+            "body_title": "",
             "content": "",
             "waf_detected": False,
             "cooldown": True,
         }
 
-    result = {"url": url, "title": "", "content": ""}
+    result = {"url": url, "title": "", "body_title": "", "content": ""}
     waf_detected = False
     cooldown = False
     use_adapter = is_article_available()
@@ -290,6 +292,7 @@ def get_article_content(
             continue
 
         result["title"] = attempt_result["title"]
+        result["body_title"] = attempt_result.get("body_title", "")
         result["content"] = attempt_result["content"]
 
         # 适配器给的 BLOCKED_WAF 是**确定性**信号（适配器自己的 guard 认出了风控页），
@@ -304,6 +307,7 @@ def get_article_content(
             waf_detected = True
             result["content"] = ""
             result["title"] = ""
+            result["body_title"] = ""
             break
 
         # 直连路径没有确定信号，只能看正文，保持原有的重试行为不变
@@ -315,6 +319,7 @@ def get_article_content(
             waf_detected = True
             result["content"] = ""
             result["title"] = ""
+            result["body_title"] = ""
             continue
 
         # Success — content looks good
@@ -368,10 +373,12 @@ def _attempt_via_adapter(url: str) -> dict | None:
         logger.error(f"Failed to parse web article JSON for {url}")
         return None
     row = rows[0] if isinstance(rows, list) and rows else {}
+    content = row.get("content") or ""
     return {
         "url": url,
         "title": _clean_title(str(row.get("title") or "")),
-        "content": row.get("content") or "",
+        "body_title": extract_body_h1(content),
+        "content": content,
         "waf_detected": False,
     }
 
@@ -406,7 +413,13 @@ def _attempt_via_browser(url: str, session_name: str) -> dict | None:
         content = data.get("content", "")
         title = title or _clean_title(data.get("title", ""))
 
-    return {"url": url, "title": title, "content": content, "waf_detected": False}
+    return {
+        "url": url,
+        "title": title,
+        "body_title": extract_body_h1(content),
+        "content": content,
+        "waf_detected": False,
+    }
 
 
 def _is_error_page(content: str) -> bool:
@@ -440,6 +453,7 @@ class OpencliExtractor:
         return {
             "url": result["url"],
             "title": result["title"],
+            "body_title": result.get("body_title", ""),
             "author": "",
             "publish_time": "",
             "content": result["content"],

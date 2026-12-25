@@ -184,9 +184,10 @@ def test_adapter_limits_non_column_detail_probes(tmp_path):
     result = adapter.execute(TASK, "opencli")
 
     assert result.status == AttemptStatus.SUCCESS
-    assert result.new_articles == 3
-    assert result.saved_articles == 3
-    assert len(client.detail_calls) == 3
+    assert result.new_articles == 2
+    assert result.saved_articles == 2
+    assert len(client.detail_calls) == 2
+    assert result.skip_reasons_dict == {"non_column_probe_limit": 2}
 
 
 def test_adapter_maps_waf_content_and_does_not_write_article(tmp_path):
@@ -516,3 +517,42 @@ def test_normal_title_is_unaffected(tmp_path):
     assert adapter.execute(TASK, "opencli").status == AttemptStatus.SUCCESS
     markdown = (tmp_path / "data" / USER_ID / "1.md").read_text(encoding="utf-8")
     assert markdown.startswith("# 真标题")
+
+
+def test_adapter_prefers_body_h1_over_truncated_list_and_chrome_detail(tmp_path):
+    """T1-1：正文 H1 优先于详情页站点栏目和截断列表首行。"""
+    item = article("422143919")
+    item["title"] = (
+        "巨龙铜矿再增储580万吨：单吨对价摊薄至245元，三期剑指500亿利润\xa0"
+        "巨龙再次增储，这一次单勘探增储增加的..."
+    )
+    body = (
+        "# 巨龙铜矿再增储580万吨：单吨对价摊薄至245元，三期剑指500亿利润\n\n"
+        "正文内容" * 30
+    )
+    client = FakeClient(
+        [item],
+        [
+            {
+                "title": "雪球-聪明的投资者都在这里",
+                "body_title": "巨龙铜矿再增储580万吨：单吨对价摊薄至245元，三期剑指500亿利润",
+                "content": body,
+            }
+        ],
+    )
+    adapter = make_adapter(tmp_path, client)
+
+    result = adapter.execute(TASK, "opencli")
+
+    assert result.status == AttemptStatus.SUCCESS
+    markdown = (tmp_path / "data" / USER_ID / "422143919.md").read_text(
+        encoding="utf-8"
+    )
+    assert markdown.startswith(
+        "# 巨龙铜矿再增储580万吨：单吨对价摊薄至245元，三期剑指500亿利润\n"
+    )
+    index = json.loads((tmp_path / "data" / "index.json").read_text(encoding="utf-8"))
+    assert (
+        index["articles"][f"{USER_ID}_422143919"]["title"]
+        == "巨龙铜矿再增储580万吨：单吨对价摊薄至245元，三期剑指500亿利润"
+    )

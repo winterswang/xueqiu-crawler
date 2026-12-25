@@ -74,7 +74,13 @@ class AttemptResult:
     blocked_articles: int = 0
     # 默认账号级 = 引入本字段之前的行为，调用方不显式标注时语义不变。
     scope: AttemptScope = AttemptScope.ACCOUNT
+    # 采集侧丢弃原因计数（T1-3）：用有序 tuple 保持 frozen dataclass 可哈希
+    skip_reasons: tuple[tuple[str, int], ...] = ()
 
     @property
     def successful(self) -> bool:
         return self.status in SUCCESS_STATUSES
+
+    @property
+    def skip_reasons_dict(self) -> dict[str, int]:
+        return dict(self.skip_reasons)

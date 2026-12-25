@@ -44,6 +44,11 @@ def export_last_crawl_stats(
         # 账号数），拿来对比只会产生噪音；它只用于让人/巡检区分安静日与被拦日。
         "blocked_articles": int(summary.get("blocked_articles", 0)),
     }
+    raw_skip_reasons = summary.get("skip_reasons")
+    if isinstance(raw_skip_reasons, dict) and raw_skip_reasons:
+        stats["skip_reasons"] = {
+            str(k): int(v) for k, v in sorted(raw_skip_reasons.items())
+        }
     path = Path(data_dir) / ".last_crawl_stats.json"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
