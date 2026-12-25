@@ -12,6 +12,7 @@ import os
 import sys
 import json
 import re
+import threading
 import time
 import difflib
 from datetime import datetime
@@ -46,33 +47,188 @@ except ImportError:
     OpenAIClient = None
 
 
-# ============ 市场分类 ============
-def classify_stock_market(stock: str) -> str:
-    """判断股票所属市场"""
-    stock_clean = stock.strip()
+# ============ 市场分类与热门股票口径（T1-2 共享函数） ============
 
-    # 港股格式: 00883.HK, 09988.HK, 3690.HK
-    if '.HK' in stock_clean.upper() or '港股' in stock_clean:
+_MARKET_ORDER = ('A股', '港股', '美股', '日股')
+
+_US_STOCK_WHITELIST = frozenset(
+    {
+        'AAPL',
+        'MSFT',
+        'GOOGL',
+        'GOOG',
+        'AMZN',
+        'META',
+        'TSLA',
+        'NVDA',
+        'AMD',
+        'INTC',
+        'NFLX',
+        'DIS',
+        'BA',
+        'CAT',
+        'JPM',
+        'GS',
+        'MS',
+        'V',
+        'MA',
+        'JNJ',
+        'PFE',
+        'UNH',
+        'HD',
+        'MCD',
+        'KO',
+        'PEP',
+        'WMT',
+        'COST',
+        'TGT',
+        'SBUX',
+        'NKE',
+        'UPS',
+        'FDX',
+        'CSCO',
+        'ORCL',
+        'IBM',
+        'CRM',
+        'ADBE',
+        'ACN',
+        'QCOM',
+        'TXN',
+        'AVGO',
+        'BMBM',
+        'MTCH',
+        'HOOD',
+        'COIN',
+        'MSTR',
+        'SQ',
+        'SHOP',
+        'DDOG',
+        'SNOW',
+        'CRWD',
+        'ZM',
+        'ROKU',
+        'PYPL',
+        'SNAP',
+        'UBER',
+        'LYFT',
+        'ABNB',
+        'RIVN',
+        'LCID',
+        'PLTR',
+        'SOFI',
+        'UPST',
+        'AFRM',
+        'SPCX',
+        'ASML',
+        'IONQ',
+        'TSM',
+        'PDD',
+        'BABA',
+        'JD',
+        'BIDU',
+        'NIO',
+        'XPEV',
+        'LI',
+        'FUTU',
+        'TCOM',
+        'MELI',
+        'SE',
+        'ARM',
+        'MU',
+        'LRCX',
+        'KLAC',
+        'AMAT',
+        'MRVL',
+        'SMCI',
+        'APP',
+        'RDDT',
+        'BRK.B',
+        'BRK-B',
+        'BRK.A',
+        'BRK-A',
+        'F',
+        'C',
+        'T',
+    }
+)
+
+_PAREN_CODE_RE = re.compile(r'[（(]\s*([^（）()]+?)\s*[)）]')
+
+
+def extract_stock_code(stock: str) -> str:
+    """从 `股票名(CODE)` / `$股票名(CODE)$` / 裸代码中提取规范代码。"""
+    if not stock:
+        return ''
+    cleaned = stock.strip().strip('$').strip()
+    if not cleaned:
+        return ''
+    matches = _PAREN_CODE_RE.findall(cleaned)
+    if matches:
+        return matches[-1].strip()
+    return cleaned
+
+
+def classify_stock_market(stock: str) -> str:
+    """判断股票所属市场（支持 `名称(CODE)`、全角括号、`$...$` 与裸代码）。"""
+    stock_clean = (stock or '').strip().strip('$').strip()
+    if not stock_clean:
+        return '其他'
+
+    has_parens = bool(_PAREN_CODE_RE.search(stock_clean))
+    code = extract_stock_code(stock_clean)
+    code_up = code.upper()
+    full_up = stock_clean.upper()
+
+    # 1. 港股: 00883.HK, 09988.HK, 3690.HK, HK00700, 港股...
+    if (
+        '.HK' in code_up
+        or '.HK' in full_up
+        or '港股' in stock_clean
+        or re.match(r'^HK\d{4,5}$', code_up)
+    ):
         return '港股'
-    # 美股格式: AAPL, TSLA, BMBM, HOOD — 已知美股代码白名单
-    us_stock_pattern = re.compile(
-        r'^('
-        r'AAPL|MSFT|GOOGL|GOOG|AMZN|META|TSLA|NVDA|AMD|INTC|NFLX|DIS|BA|CAT|JPM|GS|MS|V|MA|JNJ|PFE|UNH|HD|MCD|KO|PEP|WMT|COST|TGT|SBUX|NKE|UPS|FDX|CSCO|ORCL|IBM|CRM|ADBE|ACN|QCOM|TXN|AVGO|BMBM|MTCH|HOOD|COIN|MSTR|SQ|SHOP|DDOG|SNOW|CRWD|ZM|ROKU|PYPL|SNAP|UBER|LYFT|ABNB|RIVN|LCID|PLTR|SOFI|UPST|AFRM'
-        r')$'
-    )
-    if us_stock_pattern.match(stock_clean.upper()):
+
+    # 2. A股显式后缀/前缀: 601567.SH, 002379.SZ, 830799.BJ, SH000688, SZ300750
+    if (
+        code_up.endswith(('.SH', '.SZ', '.BJ'))
+        or re.search(r'\.(SH|SZ|BJ)\b', full_up)
+        or 'A股' in stock_clean
+        or re.match(r'^(SH|SZ|BJ)\d{6}$', code_up)
+    ):
+        return 'A股'
+
+    # 3. 日股: 9984.T, 7974.TYO, 日股...
+    if (
+        code_up.endswith(('.T', '.TYO'))
+        or re.search(r'\d+\.T\b', full_up)
+        or '日股' in stock_clean
+    ):
+        return '日股'
+
+    # 4. 纯 6 位数字 → A股 (600519, 000858, 300750, 688981)
+    if re.match(r'^\d{6}$', code_up) or re.match(r'^\d{6}$', stock_clean):
+        return 'A股'
+    if not has_parens and re.match(r'^[0-9]{6}', stock_clean):
+        return 'A股'
+
+    # 5. 括号内 5 位 0 开头数字（港股常见省去 .HK，如 首钢朗泽(02553)）
+    if re.match(r'^0\d{4}$', code_up):
+        return '港股'
+
+    # 6. 美股: 白名单 / 显式标记 / 规范英文代码
+    if '美股' in stock_clean:
         return '美股'
-    # 美股宽泛检测：纯大写字母（2-5字符）但排除已知 A 股拼音缩写
-    if re.match(r'^[A-Z][A-Z.]{1,4}$', stock_clean.replace('-', '')) and not re.match(
-        r'^[0-9]', stock_clean
+    if code_up in _US_STOCK_WHITELIST:
+        return '美股'
+    # 括号内提取的纯大写美股代码（含 BRK.B / BRK-B，1-5 字母）
+    if has_parens and re.match(r'^[A-Z]{1,5}([.-][A-Z])?$', code):
+        return '美股'
+    # 裸美股代码：纯大写字母（2-5 字符，允许 . 或 - 股份类别）
+    if re.match(r'^[A-Z][A-Z.]{1,4}$', code.replace('-', '')) and not re.match(
+        r'^[0-9]', code
     ):
         return '美股'
-    # A股: 6位数字, 000xxx, 300xxx, 688xxx
-    if re.match(r'^[0-9]{6}', stock_clean):
-        return 'A股'
-    # 日股: 4-5位数字 + .T
-    if '.T' in stock_clean.upper() or '日股' in stock_clean:
-        return '日股'
+
     return '其他'
 
 
@@ -83,6 +239,108 @@ def group_stocks_by_market(stocks: List[str]) -> dict:
         market = classify_stock_market(stock)
         groups[market].append(stock)
     return {k: v for k, v in groups.items() if v}
+
+
+def summarize_markets(stocks: List[str]) -> dict:
+    """统一市场覆盖口径：仅有效市场进入 markets_covered，'其他' 单独计账避免口径矛盾。"""
+    groups = group_stocks_by_market(stocks)
+    markets_covered = [m for m in _MARKET_ORDER if groups.get(m)]
+    other_stocks = list(groups.get('其他', []))
+    return {
+        'markets_covered': markets_covered,
+        'other_stocks': other_stocks,
+        'has_other': bool(other_stocks),
+        'groups': groups,
+    }
+
+
+def _canonical_stock_key(stock: str) -> str:
+    """将同只股票的不同写法（如 `英伟达(NVDA)` 与 `NVDA`）归并到同一 key。"""
+    code = extract_stock_code(stock).upper()
+    return code or stock.strip().upper()
+
+
+def rank_hot_stocks(
+    items_or_articles: List,
+    results: Optional[List[dict]] = None,
+    top_n: int = 5,
+) -> List[dict]:
+    """按出现频次统计热门股票（同篇去重，按频次降序、必读提及数降序、首次出现顺序）。
+
+    支持两种调用方式：
+    - `rank_hot_stocks(v2_items, top_n=5)`（元素为 ArticleResultV2 或 dict）
+    - `rank_hot_stocks(articles, results, top_n=5)`（兼容 V1 成对入参）
+    """
+    counts: dict[str, dict] = {}
+    seq = 0
+
+    def _record(stocks_list, priority: str, valid: bool):
+        nonlocal seq
+        if not valid or not stocks_list:
+            return
+        seen_in_article: set[str] = set()
+        for raw in stocks_list:
+            stock = (raw or '').strip()
+            if not stock:
+                continue
+            key = _canonical_stock_key(stock)
+            if not key or key in seen_in_article:
+                continue
+            seen_in_article.add(key)
+            entry = counts.get(key)
+            if entry is None:
+                counts[key] = {
+                    'stock': stock,
+                    'code': extract_stock_code(stock),
+                    'count': 1,
+                    'must_read_count': 1 if priority == 'must_read' else 0,
+                    'market': classify_stock_market(stock),
+                    '_seq': seq,
+                }
+                seq += 1
+            else:
+                entry['count'] += 1
+                if priority == 'must_read':
+                    entry['must_read_count'] += 1
+                # 优先保留带中文名+括号代码的完整展示形式（如 英伟达(NVDA) > NVDA）
+                if '(' in stock and '(' not in entry['stock']:
+                    entry['stock'] = stock
+                elif len(stock) > len(entry['stock']) and '（' in stock:
+                    entry['stock'] = stock
+
+    if results is not None:
+        for _article, result in zip(items_or_articles, results):
+            analysis = (result or {}).get('analysis') or {}
+            _record(
+                analysis.get('related_stocks', []),
+                (result or {}).get('priority', 'reference'),
+                bool((result or {}).get('quality_passed', True) and analysis),
+            )
+    else:
+        for item in items_or_articles:
+            if isinstance(item, dict):
+                stocks_list = item.get('stocks') or item.get('related_stocks') or []
+                priority = item.get('priority', 'reference')
+                valid = bool(item.get('quality_passed', True))
+            else:
+                stocks_list = getattr(item, 'stocks', None) or []
+                priority = getattr(item, 'priority', 'reference')
+                valid = bool(getattr(item, 'quality_passed', True))
+            _record(stocks_list, priority, valid)
+
+    ranked = sorted(
+        counts.values(),
+        key=lambda x: (-x['count'], -x['must_read_count'], x['_seq']),
+    )
+    return [
+        {
+            'stock': x['stock'],
+            'code': x['code'],
+            'count': x['count'],
+            'market': x['market'],
+        }
+        for x in ranked[:top_n]
+    ]
 
 
 # ============ 质量检测 ============
@@ -321,6 +579,7 @@ class ArticleAnalyzer:
         """
         self.logger = get_logger()
         self.client = None
+        self._call_local = threading.local()
         self.stats = {
             "total_calls": 0,
             "parse_success": 0,
@@ -329,6 +588,8 @@ class ArticleAnalyzer:
             "retry_count": 0,
             "total_latency_ms": 0,
             "success_calls": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
         }
 
         # 模型 id 走唯一解析入口（scripts/llm_config.py）。没传 config 时自己读
@@ -487,6 +748,13 @@ class ArticleAnalyzer:
 
                 self.stats["total_latency_ms"] += latency_ms
                 self.stats["success_calls"] += 1
+                self.stats["input_tokens"] += int(input_tokens or 0)
+                self.stats["output_tokens"] += int(output_tokens or 0)
+                self._call_local.last_meta = {
+                    "tokens_in": int(input_tokens or 0),
+                    "tokens_out": int(output_tokens or 0),
+                    "latency_ms": latency_ms,
+                }
                 return response
 
             except Exception as e:
@@ -593,8 +861,20 @@ class ArticleAnalyzer:
 
         prompt = self._build_prompt(article)
         title = article.get('title', 'N/A')
+        content_len = len(article.get('content', '') or '')
+        truncated = content_len > self.max_content_chars
+        truncated_at = self.max_content_chars if truncated else None
+        analyzed_content_chars = (
+            min(content_len, self.max_content_chars) if truncated else content_len
+        )
+        self._call_local.last_meta = {
+            "tokens_in": 0,
+            "tokens_out": 0,
+            "latency_ms": 0,
+        }
 
         try:
+            t_call = time.time()
             if self.provider == 'minimax':
                 response = self._call_minimax_with_retry(prompt, title)
             else:
@@ -602,7 +882,19 @@ class ArticleAnalyzer:
                     model=self.model_name,
                     messages=[{"role": "user", "content": prompt}],
                 )
+                latency_ms = int((time.time() - t_call) * 1000)
+                usage = getattr(completion, 'usage', None)
+                t_in = int(getattr(usage, 'prompt_tokens', 0) or 0) if usage else 0
+                t_out = int(getattr(usage, 'completion_tokens', 0) or 0) if usage else 0
+                self.stats["input_tokens"] += t_in
+                self.stats["output_tokens"] += t_out
+                self._call_local.last_meta = {
+                    "tokens_in": t_in,
+                    "tokens_out": t_out,
+                    "latency_ms": latency_ms,
+                }
                 response = completion.choices[0].message.content
+            call_meta = getattr(self._call_local, "last_meta", {})
             self.stats["total_calls"] += 1
             self.logger.debug(
                 f"LLM 调用成功: {article.get('title', 'N/A')[:40]}, provider={self.provider}, model={self.model_name}"
@@ -616,6 +908,9 @@ class ArticleAnalyzer:
                     f"LLM 响应字段不完整, 缺失={missing}, title={article.get('title', 'N/A')[:40]}"
                 )
                 analysis = self._repair_analysis(analysis, article)
+            else:
+                # 补齐 V2 选文字段保守默认值（缺字段保守降级，不阻塞）
+                analysis = self._normalize_v2_fields(analysis)
 
             # 计算优先级和评分详情
             scores = calculate_priority_score(article, analysis)
@@ -632,6 +927,12 @@ class ArticleAnalyzer:
                 'priority': priority,
                 'scores': scores,
                 'demoted': demoted,
+                'truncated': truncated,
+                'truncated_at': truncated_at,
+                'analyzed_content_chars': analyzed_content_chars,
+                'tokens_in': call_meta.get('tokens_in', 0),
+                'tokens_out': call_meta.get('tokens_out', 0),
+                'latency_ms': call_meta.get('latency_ms', 0),
                 'analysis': analysis,
             }
         except Exception as e:
@@ -710,30 +1011,46 @@ class ArticleAnalyzer:
     "summary": "一句话总结这篇文章的核心结论（30字以内）",
     "category": "行业分析 | 公司研究 | 投资理念 | 宏观经济 | 其他",
     "topic_category": "科技/AI/互联网 | 新能源/制造业 | 医药/医疗 | 消费/零售 | 金融/地产/宏观 | 海外市场 | IPO/新股 | 市场策略/投资理念 | 商业航天 | 其他",
-    "sentiment": "bullish | bearish | neutral",
+    "importance": 3,
+    "event_key": "主标的代码/事件类型（如 NVDA/export_control、01378.HK/dividend；无明确事件则留空字符串）",
+    "verifiable_facts": [
+        {{
+            "fact": "可核查的具体财务/经营/行业事实（无可核数字则返回空数组 []，严禁编造）",
+            "value": "数值（如 2500）",
+            "unit": "单位（如 亿美元 / % / 万吨）",
+            "quote": "直接摘自原文的短引（≤40字）"
+        }}
+    ],
     "is_pnl_showoff": false,
     "related_stocks": ["股票名称(code)", "..."],
     "core_points": [
-        "核心观点1：内容要饱满，不少于50字，完整呈现论点",
-        "核心观点2：内容要饱满，不少于50字，完整呈现论点",
-        "核心观点3：内容要饱满，不少于50字，完整呈现论点"
+        "核心观点1：内容饱满，不少于50字，完整呈现论点与依据",
+        "核心观点2：内容饱满，不少于50字，完整呈现论点与依据",
+        "核心观点3：内容饱满，不少于50字，完整呈现论点与依据"
     ],
     "deep_analysis": {{
-        "business_quality": "商业模式判断：从价值投资角度评价公司靠什么赚钱、护城河强弱、是否容易产生自由现金流（100字以上）",
-        "management": "管理层评估：管理层是否诚信、资本配置能力如何、过往承诺是否兑现（80字以上）",
-        "key_risks": "关键风险：列出1-3个最大不确定性，说明为什么重要（80字以上）",
-        "competitive_position": "竞争格局：与同行相比，竞争优势还是劣势，差距在拉开还是缩小（80字以上）",
-        "outlook": "后续关注点：下一个需要观察的时间窗口或指标是什么（60字以上）"
+        "（仅按下方 category 对应维度输出，不相关的维度不要输出）": "每维不超过120字，直击判断与依据"
     }}
 }}
 ```
 
+## deep_analysis 按题材裁剪规则（必须严格遵守，消除模板空转）
+- 当 `category == "公司研究"`：输出 5 个键：`business_quality`（商业模式）、`management`（管理层）、`key_risks`（关键风险）、`competitive_position`（竞争格局）、`outlook`（后续关注）。
+- 当 `category == "行业分析"`：只输出 4 个键：`industry_logic`（行业逻辑）、`competitive_position`（竞争格局）、`key_risks`（关键风险）、`outlook`（后续关注）。**禁止输出 `management` 键**。
+- 当 `category == "宏观经济"`：只输出 3 个键：`macro_logic`（核心逻辑）、`key_risks`（关键风险）、`outlook`（后续关注）。**禁止输出 `business_quality` / `management` / `competitive_position`**。
+- 当 `category == "投资理念"`：只输出 3 个键：`core_method`（核心方法）、`investor_takeaway`（对投资者的启示）、`key_risks`（关键风险）。**禁止输出 `business_quality` / `management` / `competitive_position` / `outlook`**。
+- 当 `category == "其他"`：只输出 3 个键：`core_logic`（核心逻辑）、`key_risks`（关键风险）、`outlook`（后续关注）。
+
 ## 写作要求
+- verifiable_facts：提炼 0-5 条原文中可核验的数字/财务/行业事实，每条必须附带 ≤40 字原文短引 `quote`；若文章无硬数据（如纯理念/感悟贴），必须返回空数组 `[]`，严禁臆造数字
+- importance：1-5 整数（5=重大基本面/行业拐点且证据扎实，4=重要深度分析，3=一般有价值参考，2=常规跟踪/浅层观点，1=低信息量）
+- event_key：用「主标的代码/英文短事件名」格式标识核心事件（如 `NVDA/export_control`、`00883.HK/capex`），便于同事件跨作者归并；非事件类文章置 `""`
 - is_pnl_showoff：文章主体若是「晒自己账户赚了多少 / 亏了多少」（累计收益、回撤金额、
   几年赚了几十万几百万、账户翻几倍），置 true；只是记录持仓变化、或分析公司财报业绩的，
   一律 false
 - core_points 要有观点、有数据支撑，不是复述原文
-- deep_analysis 的五个维度要充分利用文章中已有的信息，不要泛泛而谈
+- deep_analysis 每维 ≤120 字；`key_risks` 用短句要点（分号或短句列出），**禁止使用「第一是/第二是」序号式罗列**
+- 只写本文实际提供的判断与依据，**禁止写「本文并非公司研究」「本文未涉及/未评价管理层」「综上所述」「需要注意的是」等空转套话**
 - 语言简洁专业，直接切入要点
 - JSON 字符串内部如需使用英文双引号，必须转义为 \"
 - 禁止在字段值中直接出现未转义的英文双引号
@@ -1185,8 +1502,62 @@ class ArticleAnalyzer:
             missing.append('deep_analysis(非空)')
         return missing
 
+    def _normalize_v2_fields(self, analysis: dict) -> dict:
+        """规范化 V2 选文字段（缺字段保守降级，移除废弃 sentiment）。"""
+        if not isinstance(analysis, dict):
+            return analysis
+
+        # 废弃 sentiment 字段（T1-5）
+        analysis.pop('sentiment', None)
+
+        # verifiable_facts: 缺失或异常 → 保守置空 []（触发 HC-04 不进必读）
+        raw_facts = analysis.get('verifiable_facts')
+        normalized_facts = []
+        if isinstance(raw_facts, list):
+            for item in raw_facts:
+                if not isinstance(item, dict):
+                    continue
+                fact = str(item.get('fact') or '').strip()
+                value = str(item.get('value') or '').strip()
+                unit = str(item.get('unit') or '').strip()
+                quote = str(item.get('quote') or '').strip()[:40]
+                if not fact or (not value and not quote):
+                    continue
+                normalized_facts.append(
+                    {
+                        'fact': fact,
+                        'value': value,
+                        'unit': unit,
+                        'quote': quote,
+                    }
+                )
+                if len(normalized_facts) >= 5:
+                    break
+        analysis['verifiable_facts'] = normalized_facts
+
+        # importance: 1-5 整数，缺失保守默认 3
+        raw_imp = analysis.get('importance')
+        try:
+            imp = int(raw_imp)
+            imp = max(1, min(5, imp))
+        except (TypeError, ValueError):
+            imp = 3
+        analysis['importance'] = imp
+
+        # event_key: 规范字符串，缺失置空
+        raw_key = analysis.get('event_key')
+        if isinstance(raw_key, str):
+            event_key = raw_key.strip()
+            if event_key.lower() in {'none', 'null', 'n/a', '无'}:
+                event_key = ''
+        else:
+            event_key = ''
+        analysis['event_key'] = event_key
+
+        return analysis
+
     def _repair_analysis(self, analysis: dict, article: dict) -> dict:
-        """修复不完整的分析响应，填充缺失字段"""
+        """修复不完整的分析响应，填充缺失字段（按保守降级原则）"""
         if not analysis:
             analysis = {}
         defaults = {
@@ -1195,19 +1566,23 @@ class ArticleAnalyzer:
             'topic_category': '其他',
             'related_stocks': [],
             'is_pnl_showoff': False,
+            'verifiable_facts': [],
+            'importance': 3,
+            'event_key': '',
             'core_points': ['[解析异常] LLM 返回不完整，请查看原文'],
             'deep_analysis': {
-                'business_quality': 'LLM 返回不完整，无法生成深度分析',
-                'management': 'LLM 返回不完整，无法生成深度分析',
+                'core_logic': 'LLM 返回不完整，无法生成深度分析',
                 'key_risks': 'LLM 返回不完整，无法生成深度分析',
-                'competitive_position': 'LLM 返回不完整，无法生成深度分析',
                 'outlook': 'LLM 返回不完整，无法生成深度分析',
             },
         }
         for key, default in defaults.items():
-            if key not in analysis or not analysis[key]:
+            if key not in analysis or (
+                key not in {'is_pnl_showoff', 'verifiable_facts', 'event_key'}
+                and not analysis[key]
+            ):
                 analysis[key] = default
-        return analysis
+        return self._normalize_v2_fields(analysis)
 
     def _mock_analysis(self, article: dict) -> dict:
         """模拟分析（无 API Key 时）"""
@@ -1233,6 +1608,9 @@ class ArticleAnalyzer:
                 'category': category,
                 'topic_category': '其他',
                 'related_stocks': [],
+                'verifiable_facts': [],
+                'importance': 3,
+                'event_key': '',
                 'core_points': ['需配置 API Key 进行完整分析'],
                 'summary': article.get('title', '')[:30],
                 'deep_analysis': {
@@ -1673,7 +2051,7 @@ def generate_daily_report(
 
     # 总结
     categories = set(r['analysis']['category'] for r in results if r.get('analysis'))
-    hot_stocks = list(stock_mentions.keys())[:5]
+    hot_stocks = [item['stock'] for item in rank_hot_stocks(articles, results, top_n=5)]
     lines.extend(
         [
             "",

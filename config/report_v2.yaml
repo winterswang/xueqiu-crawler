@@ -1,0 +1,33 @@
+# 价值投资日报 V2.0 选文、去重与质量规则配置
+version: "v2"
+
+selection:
+  # HC-02: 同账号每日必读上限（含 W-06 海豚研究君 ≤1）
+  max_must_read_per_author: 1
+  # HC-04: 必读最少可核数据条数
+  min_verifiable_facts_for_must_read: 1
+  # 薄日模式阈值：有效分析文章数 <= thin_day_max_valid 时走紧凑版式
+  thin_day_max_valid: 3
+  # 可核数据原文短引 quote 最大字符数
+  max_quote_chars: 40
+  # 单篇可核数据最多保留条数
+  max_verifiable_facts: 5
+
+dedupe:
+  # DD-5: 同事件块内 core_points 近似去重阈值（difflib ratio）
+  core_point_similarity_threshold: 0.8
+  # LN-2: 长段按句末拆分的字符门槛（纯排版，不改字）
+  max_paragraph_chars: 220
+  # 参考摘要最大展示字符数
+  reference_summary_max_chars: 40
+  # 重复长句统计的最小句子长度
+  long_sentence_min_chars: 20
+
+metrics_targets:
+  duplicate_char_ratio_max: 0.03
+  title_truncated_ratio_max: 0.10
+  meta_line_ratio_max: 0.05
+  summary_occurrences_exact: 1
+  header_risk_same_source_max: 0
+  model_name_count_max: 1
+  template_empty_dims_max: 0
