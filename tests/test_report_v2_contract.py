@@ -539,6 +539,20 @@ def test_contracts_c1_to_c10_on_1225_replay(tmp_path: Path):
             indent = len(line) - len(line.lstrip(" "))
             assert indent <= 4, f"嵌套过深: {line!r}"
 
+    # N-2: 必读=2 时自动从值得关注补足 1 条，今日要点总计 3 条（带链接、2 空格缩进、不重复）
+    assert len(payload["top_points"]) == 3
+    assert [p["priority"] for p in payload["top_points"]] == [
+        "must_read",
+        "must_read",
+        "worth_reading",
+    ]
+    assert [p["backfilled"] for p in payload["top_points"]] == [False, False, True]
+    top_sec = md.split("## 一、今日要点")[1].split("## 二、优先级分类")[0]
+    top_ol_lines = [ln for ln in top_sec.splitlines() if re.match(r"^  \d+\.\s+", ln)]
+    assert len(top_ol_lines) == 3
+    assert all("[原文](https://xueqiu.com/" in ln for ln in top_ol_lines)
+    assert "【值得关注】" in top_ol_lines[2]
+
     # 质量指标达标断言（对齐 Go/No-Go #3）
     m = payload["metrics"]
     assert m["title_truncated_ratio"] <= 0.10
@@ -557,11 +571,12 @@ def test_contracts_c1_to_c10_on_1225_replay(tmp_path: Path):
     assert payload["hot_stocks"][0]["count"] == 2
 
     # 题材裁剪：量子科技（行业分析）不渲染空转管理层段；彼得林奇（投资理念）用核心方法/启示
-    quantum_block = md.split("量子科技行业深度")[1].split("美国芯片出口管制")[0]
+    detail_sec = md.split("## 四、文章详情")[1]
+    quantum_block = detail_sec.split("量子科技行业深度")[1].split("美国芯片出口管制")[0]
     assert "👔 管理层" not in quantum_block
     assert "无法对管理层直接定级" not in quantum_block
     assert "🧭 行业逻辑" in quantum_block
-    lynch_block = md.split("彼得•林奇")[1].split("### 🔵 参考")[0]
+    lynch_block = detail_sec.split("彼得•林奇")[1].split("### 🔵 参考")[0]
     assert "💡 核心方法" in lynch_block
     assert "🎯 对投资者的启示" in lynch_block
 
@@ -851,3 +866,126 @@ def test_demoted_reason_labels_cover_all_8_enums():
         "llm_failed",
     }
     assert expected.issubset(set(DEMOTED_REASON_LABELS.keys()))
+
+
+# ── N-2 今日要点（top_points）补足契约测试 ────────────────────────────────
+
+
+def _make_article(
+    idx: int,
+    *,
+    priority: str,
+    score: int,
+    author: str = "",
+    event_key: str = "",
+    quality_passed: bool = True,
+) -> dict:
+    return {
+        "id": f"{1000 + idx}_{2000 + idx}",
+        "uid": str(1000 + idx),
+        "article_id": str(2000 + idx),
+        "author": author or f"作者{idx}",
+        "title": f"{priority}深度观察第{idx}篇标题",
+        "url": f"https://xueqiu.com/{1000 + idx}/{2000 + idx}",
+        "publish_ts": "2026-12-25T07:00:00",
+        "quality_passed": quality_passed,
+        "stocks": [f"标的{idx}(0000{idx})"],
+        "category": "公司研究",
+        "topic_category": "科技/AI/互联网",
+        "score": score,
+        "priority": priority,
+        "importance": 4,
+        "event_key": event_key,
+        "verifiable_facts": [
+            {
+                "fact": f"标的{idx}营收增长",
+                "value": f"{10 + idx}",
+                "unit": "%",
+                "quote": f"营收增长{10 + idx}%",
+            }
+        ],
+        "summary": f"第{idx}篇唯一摘要内容，用于验证全文仅在速览出现一次",
+        "core_points": [f"第{idx}篇核心论点详述，包含完整因果链与数据支撑。"],
+        "key_risks": f"第{idx}篇关键风险提示。",
+        "outlook": f"第{idx}篇后续跟踪指标。",
+        "deep_analysis": {"business_quality": f"第{idx}篇商业模式评价。"},
+    }
+
+
+def test_top_points_backfill_matrix_0_1_2_3_5_and_thin_day(tmp_path: Path):
+    """N-2 契约：覆盖必读=0/1/2/3/5/6 与薄日场景，验证补足数量、去重、链接、DD-1 与 push_feishu 兼容."""
+    cases = [
+        # (mr_cnt, wr_cnt, ref_cnt, expected_len, expected_backfilled_cnt)
+        (0, 4, 3, 3, 3),  # 必读=0：从值得关注补足 3 条，同时保留「今日无必读」原因
+        (1, 4, 2, 3, 2),  # 必读=1：补 2 条值得关注 → 共 3 条
+        (2, 4, 2, 3, 1),  # 必读=2：补 1 条值得关注 → 共 3 条
+        (3, 4, 2, 3, 0),  # 必读=3：直接取必读，不补值得关注
+        (5, 4, 2, 5, 0),  # 必读=5：直接取必读 5 条
+        (6, 2, 1, 5, 0),  # 必读=6：上限截断为 5 条
+        (0, 1, 4, 1, 1),  # 薄日（0+1<3）：有多少出多少，绝不从参考硬凑
+        (1, 1, 4, 2, 1),  # 薄日（1+1<3）：共 2 条，绝不从参考硬凑
+        (0, 0, 4, 0, 0),  # 仅参考：0 条，绝不从参考硬凑
+    ]
+    for mr_cnt, wr_cnt, ref_cnt, exp_len, exp_bf in cases:
+        arts: list[dict] = []
+        seq = 1
+        for i in range(mr_cnt):
+            arts.append(_make_article(seq, priority="must_read", score=90 - i))
+            seq += 1
+        for i in range(wr_cnt):
+            arts.append(_make_article(seq, priority="worth_reading", score=59 - i))
+            seq += 1
+        for i in range(ref_cnt):
+            arts.append(_make_article(seq, priority="reference", score=20 - i))
+            seq += 1
+
+        md, payload = render_report_v2(arts, date="2026-12-25")
+        tp = payload["top_points"]
+        assert len(tp) == exp_len, f"case {(mr_cnt, wr_cnt, ref_cnt)}: got {len(tp)}"
+        assert sum(1 for x in tp if x["backfilled"]) == exp_bf
+        # 绝不从参考硬凑，且 URL / ID 严格不重复
+        assert all(x["priority"] in ("must_read", "worth_reading") for x in tp)
+        assert len({x["url"] for x in tp}) == len(tp)
+        assert len({(x["uid"], x["article_id"]) for x in tp}) == len(tp)
+
+        # Markdown 今日要点段校验：2 空格缩进 + 带 [原文](url) + 无必读时保留原因
+        top_sec = md.split("## 一、今日要点")[1].split("## 二、优先级分类")[0]
+        ol_lines = [ln for ln in top_sec.splitlines() if re.match(r"^  \d+\.\s+", ln)]
+        assert len(ol_lines) == exp_len
+        assert all("[原文](https://xueqiu.com/" in ln for ln in ol_lines)
+        if mr_cnt == 0:
+            assert "今日无必读：" in top_sec
+
+        # 守既有契约：DD-1 / DD-2 / DD-3 / C-4 / push_feishu
+        m = payload["metrics"]
+        if mr_cnt + wr_cnt > 0:
+            assert m["summary_occurrences"] == 1
+        assert m["head_risk_same_source_count"] == 0
+        assert m["model_name_count"] == 1
+        assert m["duplicate_char_ratio"] <= 0.03
+        # push_feishu 提取的标题仅来自必读/值得关注，不被今日要点污染
+        if mr_cnt + wr_cnt > 0:
+            assert len(pf._extract_article_titles(md)) == mr_cnt + wr_cnt
+        assert len(pf.extract_must_read(md)) == mr_cnt
+
+        # parse_daily_report 选文集合不变（必读 + 值得关注，不含参考）
+        case_dir = tmp_path / f"c_{mr_cnt}_{wr_cnt}_{ref_cnt}"
+        case_dir.mkdir()
+        (case_dir / "2026-12-25.md").write_text(md, encoding="utf-8")
+        sel = pdr.extract_selected_articles("2026-12-25", report_dir=case_dir)
+        assert len(sel) == mr_cnt + wr_cnt
+
+
+def test_top_points_backfill_prefers_distinct_event_and_dedupes():
+    """N-2 补足优先取非同事件附属篇，避免同事件占据多个要点位."""
+    arts = [
+        _make_article(1, priority="must_read", score=75),
+        _make_article(2, priority="worth_reading", score=58, event_key="NVDA/capex"),
+        _make_article(3, priority="worth_reading", score=56, event_key="NVDA/capex"),
+        _make_article(4, priority="worth_reading", score=50, event_key=""),
+    ]
+    _, payload = render_report_v2(arts, date="2026-12-25")
+    tp = payload["top_points"]
+    assert len(tp) == 3
+    # 应选 #1 (必读)、#2 (事件主篇)、#4 (独立事件)，而非把 #3 (同事件附属篇) 放进来
+    assert [x["article_id"] for x in tp] == ["2001", "2002", "2004"]

@@ -14,6 +14,7 @@
 | 每日质量记录 | `data/quality_log.jsonl` | `check_daily_health.py --quality` 每日追加一行 |
 
 > 影子模式（`REPORT_V2_SHADOW=1`）写入 `data/daily_reports_v2/`，不发布 IMA、不同步 KB、不发飞书卡、不触碰生产 `.last_run_meta.json`。
+> 热修口径（2026-12-25）：`title_quality` 对有效真标题保底 5 分（含深度关键词 10 分，仅占位符或 `<4` 字给 0 分）；`## 一、今日要点` / `top_points` 在必读 `<3` 篇时按排序从「值得关注」补足至最多 3 条（必读 ≥3 篇直接取必读、上限 5 条，不从「参考」硬凑）。
 
 ## 2. 开关与一键回退（`.env` / `config/config.yaml`）
 

@@ -1149,6 +1149,62 @@ def _compute_metrics(
 # ── 核心渲染入口 ────────────────────────────────────────────────────────
 
 
+# 「一、今日要点」与 sidecar `top_points` 数量上下限（N-2）
+TOP_POINTS_MIN = 3
+TOP_POINTS_MAX = 5
+
+
+def _select_top_points(
+    must_read_list: Sequence[dict[str, Any]],
+    worth_list: Sequence[dict[str, Any]],
+    merged_child_ids: set[str] | frozenset[str] = frozenset(),
+    *,
+    min_items: int = TOP_POINTS_MIN,
+    max_items: int = TOP_POINTS_MAX,
+) -> list[dict[str, Any]]:
+    """选择「一、今日要点」与 sidecar `top_points`（N-2 补足规则）.
+
+    - 必读 >= min_items (3) 篇：直接取必读（按排序上限 max_items=5 篇）；
+    - 必读 < min_items (3) 篇：按排序从 `worth_reading` 补足 top `(min_items - len(must_read))` 篇，
+      优先非同事件附属篇并按 (id, url) 严格去重；
+    - 必读 + 值得关注总计 < min_items（如薄日）：有多少出多少，绝不编造、绝不从参考/市场资讯硬凑。
+    """
+    chosen: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    seen_urls: set[str] = set()
+
+    def _try_add(art: dict[str, Any]) -> bool:
+        aid = str(art.get("id") or "")
+        url = str(art.get("url") or "")
+        if aid and aid in seen_ids:
+            return False
+        if url and url in seen_urls:
+            return False
+        if aid:
+            seen_ids.add(aid)
+        if url:
+            seen_urls.add(url)
+        chosen.append(art)
+        return True
+
+    for art in must_read_list:
+        if len(chosen) >= max_items:
+            break
+        _try_add(art)
+
+    if len(chosen) < min_items:
+        primary_worth = [a for a in worth_list if a.get("id") not in merged_child_ids]
+        child_worth = [a for a in worth_list if a.get("id") in merged_child_ids]
+        for art in (*primary_worth, *child_worth):
+            if len(chosen) >= min_items:
+                break
+            if not art.get("quality_passed", True):
+                continue
+            _try_add(art)
+
+    return chosen
+
+
 def _derive_must_read_empty_reason(
     articles: Sequence[dict[str, Any]], counts: Mapping[str, int]
 ) -> str:
@@ -1264,7 +1320,12 @@ def render_report_v2(
         worth_list, provided_groups=event_groups
     )
 
-    # top_points（给 {date}.json 和飞书卡 V2；最多 5 条）
+    # top_points（给 {date}.json 和「一、今日要点」；必读 <3 时从值得关注补足至最多 3 条，上限 5 条）
+    top_point_articles = _select_top_points(
+        must_read_list,
+        worth_list,
+        merged_child_ids=merged_child_ids,
+    )
     top_points = [
         {
             "uid": a["uid"],
@@ -1274,8 +1335,10 @@ def render_report_v2(
             "stocks": a["stocks"][:3],
             "summary": a["summary"],
             "url": a["url"],
+            "priority": a["priority"],
+            "backfilled": a["priority"] != "must_read",
         }
-        for a in must_read_list[:5]
+        for a in top_point_articles
     ]
     must_read_empty_reason = _derive_must_read_empty_reason(norm_articles, counts)
 
@@ -1320,28 +1383,32 @@ def render_report_v2(
         ]
     )
 
-    # 注意 DD-1：速览是 summary 的唯一出现处；今日要点展示必读标题 + 标的 + 首条可核数据 + 链接，零 summary 重复！
-    if must_read_list:
-        for i, a in enumerate(must_read_list[:5], 1):
-            stock_tag = f" · {'/'.join(a['stocks'][:2])}" if a["stocks"] else ""
-            signal = ""
-            if a["verifiable_facts"]:
-                f0 = a["verifiable_facts"][0]
-                sig = " ".join(
-                    x
-                    for x in (
-                        f0.get("fact", ""),
-                        f"{f0.get('value', '')}{f0.get('unit', '')}".strip(),
-                    )
-                    if x
-                ).strip()
-                if sig:
-                    signal = f" — 关键数据：{clip_sentence(sig, 50)}"
-            lines.append(
-                f"{i}. **{a['title']}**（{a['author']}{stock_tag}）{signal} · [原文]({a['url']})"
-            )
-    else:
+    # 注意 DD-1：速览是 summary 的唯一出现处；今日要点展示标题 + 标的 + 首条可核数据 + 链接，零 summary 重复！
+    # N-2：必读 <3 时自动由 worth_reading 补足至最多 3 条；2 空格缩进守 push_feishu._section_items 契约。
+    if not must_read_list:
         lines.append(f"- 今日无必读：{must_read_empty_reason}。")
+        if top_point_articles:
+            lines.append("")
+
+    for i, a in enumerate(top_point_articles, 1):
+        stock_tag = f" · {'/'.join(a['stocks'][:2])}" if a["stocks"] else ""
+        signal = ""
+        if a["verifiable_facts"]:
+            f0 = a["verifiable_facts"][0]
+            sig = _format_verifiable_fact_item(
+                {
+                    "fact": f0.get("fact", ""),
+                    "value": f0.get("value", ""),
+                    "unit": f0.get("unit", ""),
+                    "quote": "",
+                }
+            )
+            if sig:
+                signal = f" — 关键数据：{clip_sentence(sig, 50)}"
+        prefix = "【值得关注】" if a["priority"] != "must_read" else ""
+        lines.append(
+            f"  {i}. {prefix}**{a['title']}**（{a['author']}{stock_tag}）{signal} · [原文]({a['url']})"
+        )
 
     # 二、优先级分类（C-2 严格 4 行）
     market_desc = "、".join(market_order) if market_order else "暂无股票覆盖"

@@ -13,6 +13,7 @@ from analyzer import (
     classify_stock_market,
     group_stocks_by_market,
     check_article_quality,
+    score_title_quality,
     calculate_priority_score,
     classify_priority,
     _format_article,
@@ -157,8 +158,55 @@ def test_quality_missing_publish_time():
 
 
 # ============================================================
-# calculate_priority_score
+# score_title_quality / calculate_priority_score
 # ============================================================
+
+
+def test_score_title_quality_short_real_titles_and_keywords():
+    """N-1 热修：精炼短真标题（≤20字）保底 5 分，含深度关键词 10 分，占位符/过短 0 分"""
+    # 12-25 真实案例：19 字精炼标题（中国宏桥 VS 中海油）不再被误扣 5 分
+    assert score_title_quality("港股高股息印钞机中国宏桥 VS 中海油") == 5
+    assert score_title_quality("巴菲特如何应对股灾？") == 5
+    assert score_title_quality("美国芯片出口管制法案，到底动的是哪一环？") == 5
+
+    # 含深度分析关键词 → 10 分
+    assert score_title_quality("中海油估值复盘") == 10
+    assert score_title_quality("深度分析：中海油护城河") == 10
+    assert score_title_quality("2026年报解读") == 10
+
+    # 空标题 / 占位符 / 过短串 / 纯数字 → 0 分
+    assert score_title_quality("") == 0
+    assert score_title_quality("   ") == 0
+    assert score_title_quality("无标题") == 0
+    assert score_title_quality("雪球-聪明的投资者都在这里") == 0
+    assert score_title_quality("展开\ue63c") == 0
+    assert score_title_quality("查看图片") == 0
+    assert score_title_quality("mark") == 0
+    assert score_title_quality("转发学习！") == 0
+    assert score_title_quality("短笔记") == 0
+    assert score_title_quality("活着！") == 0
+    assert score_title_quality("深度") == 0
+    assert score_title_quality("123456") == 0
+
+
+def test_hongqiao_19char_title_stays_must_read_at_60():
+    """N-1 回归：12-25 吉吉Queen 宏桥文章（19字真标题 + 4条观点）应重回 60 分必读线"""
+    article = {
+        "title": "港股高股息印钞机中国宏桥 VS 中海油",
+        "author": "吉吉Queen",
+        "content": (
+            "估值 PE 自由现金流 护城河 商业模式 竞争优势 财报 业绩 毛利率 净利率 管理层 "
+            + "甲" * 2600
+        ),
+    }
+    analysis = {
+        "category": "公司研究",
+        "core_points": ["要点1", "要点2", "要点3", "要点4"],
+    }
+    scores = calculate_priority_score(article, analysis)
+    assert scores["title_quality"] == 5
+    assert scores["total"] >= 60
+    assert classify_priority(article, analysis) == "must_read"
 
 
 def test_calculate_priority_score_deep_article():

@@ -24,6 +24,11 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from logging_utils import get_logger, log_parse_failure, log_api_call
 from llm_config import load_config, resolve_model, resolve_provider
 
+try:
+    from title_guard import is_usable_title, normalize_title
+except ImportError:
+    from scripts.title_guard import is_usable_title, normalize_title
+
 # 自加载 .env（不依赖 shell 环境变量传递，兼容 cron/手动调用等场景）
 try:
     from dotenv import load_dotenv
@@ -384,6 +389,51 @@ def check_article_quality(article: dict) -> Tuple[bool, List[str]]:
     return (not has_critical, issues)
 
 
+# 无实质内容的占位/敷衍标题（不计标题质量分）
+_TITLE_QUALITY_KEYWORDS = ('深度', '分析', '研究', '估值', '财报', '年报', '护城河')
+_TITLE_QUALITY_PLACEHOLDERS = frozenset(
+    {
+        '无标题',
+        '未命名',
+        'untitled',
+        'mark',
+        'repost',
+        '转发',
+        '收藏',
+        '转发学习',
+        '查看图片',
+        '展开',
+        '全文',
+        '阅读全文',
+        '雪球',
+        '雪球-聪明的投资者都在这里',
+    }
+)
+
+
+def score_title_quality(title: str) -> int:
+    """计算标题质量分（最高 10 分，V2.0 N-1 热修口径）.
+
+    - 空标题 / 站点或列表占位符 / 纯数字 / 去首尾标点后 < 4 字 → 0 分
+    - 有效正常标题含深度分析关键词 → 10 分
+    - 有效正常标题（不再以 len(title) > 20 惩罚精炼真标题）→ 5 分
+    """
+    cleaned = normalize_title(title or '')
+    if not cleaned or not is_usable_title(cleaned):
+        return 0
+    core = cleaned.strip(' \t\r\n。！？!?.…·—–-_~')
+    if len(core) < 4 or core.isdigit():
+        return 0
+    if (
+        cleaned.lower() in _TITLE_QUALITY_PLACEHOLDERS
+        or core.lower() in _TITLE_QUALITY_PLACEHOLDERS
+    ):
+        return 0
+    if any(kw in cleaned for kw in _TITLE_QUALITY_KEYWORDS):
+        return 10
+    return 5
+
+
 def calculate_priority_score(article: dict, analysis: dict = None) -> dict:
     """
     计算优先级评分详情
@@ -508,11 +558,7 @@ def calculate_priority_score(article: dict, analysis: dict = None) -> dict:
         scores['core_points'] = min(len(core_points) * 2, 10)
 
     # 4. 标题质量（最高 10 分）
-    title_keywords = ['深度', '分析', '研究', '估值', '财报', '年报', '护城河']
-    if any(kw in title for kw in title_keywords):
-        scores['title_quality'] = 10
-    elif len(title) > 20:
-        scores['title_quality'] = 5
+    scores['title_quality'] = score_title_quality(title)
 
     # 计算总分
     scores['total'] = sum(
