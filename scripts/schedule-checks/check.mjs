@@ -212,20 +212,24 @@ function checkEod() {
   } else if (dayOf(statSync(syncLog).mtime) !== today) {
     problems.push(`sync_watchlist.log 今天没更新（最后 ${dayOf(statSync(syncLog).mtime)}）`);
   }
-  // monitor 的日报产物。三个文件各由不同的 job 写，报错文案要分开 ——
+  // monitor 的日报产物。两个文件各由不同的 job 写，报错文案要分开 ——
   // 混成一句「缺 19:00 产物」会把排查带到错的 job 上：
   //   -alerts.md     13:00–18:00 的 pipeline 写的（cli.py 里的 report_path）
-  //   -sentiment.md  ┐ 19:00 的日报 job
-  //   -summary.json  ┘
+  //   -sentiment.md  19:00 的日报 job
   // 19:30 的 health-check 带 --require-daily-report，但它查的是**爬虫仓**的
-  // <date>.md（存在/非空/不是「今日无新增」占位），管不到这三个，所以这里不是重复。
+  // <date>.md（存在/非空/不是「今日无新增」占位），管不到这两个，所以这里不是重复。
   // 只判存在不够：非原子写入被打断会留下 0 字节文件，那正是「错误长得像正常」。
   // 19:04 左右才落盘，而 eod 模式 18 点就生效 —— 早于 20 点跑会误报，先不判。
+  //
+  // 2026-11-22 移除 -summary.json：19:00 job 于 11-16 22:05 迁到助理版流程
+  // （scripts/assistant_daily.py），不再调用 src/report_generator.py —— 而全仓
+  // 只有它写 {date}-summary.json（generate_daily_report → write_summary），
+  // 且该模块的跨日状态消费方 load_prev_summary 也只服务于这个已无人调用的入口。
+  // 留着这条判据的结果是从 11-17 起每晚误报，真故障（如 11-19 的 g4）反被稀释。
   if (now.getHours() >= ARTIFACT_READY_HOUR) {
     const artifacts = [
       ['-alerts.md', 'pipeline 的告警报告'],
       ['-sentiment.md', '19:00 舆情日报'],
-      ['-summary.json', '19:00 舆情日报摘要'],
     ];
     for (const [suffix, what] of artifacts) {
       const p = join(MONITOR, 'data/daily_reports', `${today}${suffix}`);

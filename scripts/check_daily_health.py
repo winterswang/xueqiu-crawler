@@ -22,9 +22,9 @@
   3 = 有判据不通过（输出逐条原因）
   2 = 用法错误
 """
+
 import argparse
 import json
-import os
 import re
 import sys
 from datetime import datetime, timedelta
@@ -35,8 +35,8 @@ DAILY = PROJECT / "data" / "daily_reports"
 STATE = PROJECT / "data" / ".ima_raw_sync_state.json"
 LOG = PROJECT / "logs" / "cron_daily.log"
 
-PUBLISH_HOUR = 8          # 08:00 应该开始出产物
-GRACE_MIN = 90            # 08:00 起 90 分钟内容忍（爬取+14 次 LLM 调用，实测 27~38 分钟）
+PUBLISH_HOUR = 8  # 08:00 应该开始出产物
+GRACE_MIN = 90  # 08:00 起 90 分钟内容忍（爬取+14 次 LLM 调用，实测 27~38 分钟）
 
 
 def before_due(date_str, now):
@@ -52,8 +52,9 @@ def before_due(date_str, now):
     """
     if date_str != now.strftime("%Y-%m-%d"):
         return False
-    due = now.replace(hour=PUBLISH_HOUR, minute=0, second=0, microsecond=0) \
-        + timedelta(minutes=GRACE_MIN)
+    due = now.replace(hour=PUBLISH_HOUR, minute=0, second=0, microsecond=0) + timedelta(
+        minutes=GRACE_MIN
+    )
     return now < due
 
 
@@ -69,10 +70,17 @@ def check_report(date_str, now):
     due = datetime.strptime(date_str, "%Y-%m-%d").replace(hour=PUBLISH_HOUR)
     if mtime < due:
         # 当天还在宽限期内 → 报「未生成」而不是「残留」，免得把正常延迟说成事故
-        if date_str == now.strftime("%Y-%m-%d") and now < due + timedelta(minutes=GRACE_MIN):
-            return False, f"当日日报尚未生成（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限期内）"
-        return False, (f"日报 mtime {mtime:%Y-%m-%d %H:%M} 早于当日 {PUBLISH_HOUR:02d}:00，"
-                       f"可能是昨天残留")
+        if date_str == now.strftime("%Y-%m-%d") and now < due + timedelta(
+            minutes=GRACE_MIN
+        ):
+            return (
+                False,
+                f"当日日报尚未生成（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限期内）",
+            )
+        return False, (
+            f"日报 mtime {mtime:%Y-%m-%d %H:%M} 早于当日 {PUBLISH_HOUR:02d}:00，"
+            f"可能是昨天残留"
+        )
     return True, f"日报 {size:,} 字节，{mtime:%H:%M} 生成"
 
 
@@ -80,7 +88,9 @@ def check_note(date_str):
     """判据 2：当天日志里取到过 IMA 笔记链接。空链接 = 发布失败（历史 4 次）。"""
     if not LOG.exists():
         return False, f"日志不存在: {LOG}"
-    pat = re.compile(rf"^{re.escape(date_str)}.*IMA 笔记: (https://ima\.qq\.com/note/[A-Za-z0-9]+)")
+    pat = re.compile(
+        rf"^{re.escape(date_str)}.*IMA 笔记: (https://ima\.qq\.com/note/[A-Za-z0-9]+)"
+    )
     found = None
     with open(LOG, encoding="utf-8", errors="replace") as f:
         for line in f:
@@ -116,12 +126,18 @@ def check_uploads(date_str, settle_after=None):
     current = {k: v for k, v in today.items() if k.count(":") == 2}
     if current:
         today = current
-    ok = [k for k, v in today.items() if v.get("media_id") and v.get("media_id") != "history_marked"]
+    ok = [
+        k
+        for k, v in today.items()
+        if v.get("media_id") and v.get("media_id") != "history_marked"
+    ]
     bad = [k for k, v in today.items() if k not in ok]
     if bad:
         if settle_after and datetime.now() < settle_after:
-            return True, (f"同步进行中：{len(bad)}/{len(today)} 篇待入库"
-                          f"（宽限至 {settle_after:%H:%M}）")
+            return True, (
+                f"同步进行中：{len(bad)}/{len(today)} 篇待入库"
+                f"（宽限至 {settle_after:%H:%M}）"
+            )
         sample = bad[0].split(":", 1)[-1]
         return False, f"{len(bad)}/{len(today)} 篇未入库（例: {sample}）"
     return True, f"{len(ok)}/{len(today)} 篇已入库"
@@ -145,13 +161,23 @@ def main():
     # 那时候它本来就该没有（详见 before_due 的说明）。
     if before_due(date_str, now):
         if a.json:
-            print(json.dumps({
-                "date": date_str, "healthy": True, "pending": True,
-                "reason": f"未到产出时刻（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限）",
-            }, ensure_ascii=False, indent=1))
+            print(
+                json.dumps(
+                    {
+                        "date": date_str,
+                        "healthy": True,
+                        "pending": True,
+                        "reason": f"未到产出时刻（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限）",
+                    },
+                    ensure_ascii=False,
+                    indent=1,
+                )
+            )
         else:
             print(f"价值投资日报健康检查 — {date_str}")
-            print(f"  ⏳ 未到产出时刻（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限），本轮不判")
+            print(
+                f"  ⏳ 未到产出时刻（{PUBLISH_HOUR:02d}:00 + {GRACE_MIN} 分钟宽限），本轮不判"
+            )
             print("  结论: 待产出")
         return 0
 
@@ -161,9 +187,10 @@ def main():
     if date_str == now.strftime("%Y-%m-%d"):
         rp = DAILY / f"{date_str}.md"
         if rp.exists():
-            candidate = (datetime.fromtimestamp(rp.stat().st_mtime)
-                         + timedelta(minutes=GRACE_MIN))
-            if now < candidate:      # 只有「刚跑完」才宽限，老产物不宽限
+            candidate = datetime.fromtimestamp(rp.stat().st_mtime) + timedelta(
+                minutes=GRACE_MIN
+            )
+            if now < candidate:  # 只有「刚跑完」才宽限，老产物不宽限
                 settle_after = candidate
 
     results = [
@@ -174,10 +201,19 @@ def main():
     healthy = all(ok for _, ok, _ in results)
 
     if a.json:
-        print(json.dumps({
-            "date": date_str, "healthy": healthy,
-            "checks": [{"name": n, "ok": o, "detail": d} for n, o, d in results],
-        }, ensure_ascii=False, indent=1))
+        print(
+            json.dumps(
+                {
+                    "date": date_str,
+                    "healthy": healthy,
+                    "checks": [
+                        {"name": n, "ok": o, "detail": d} for n, o, d in results
+                    ],
+                },
+                ensure_ascii=False,
+                indent=1,
+            )
+        )
     else:
         print(f"价值投资日报健康检查 — {date_str}")
         for name, ok, detail in results:

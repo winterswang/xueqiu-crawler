@@ -161,9 +161,9 @@ def _monitor_fixture(
     (root / "logs").mkdir(parents=True)
     # 12:00 的 sync-watchlist 产物；缺了会被 eod 单独报一条，掩盖本组断言。
     (root / "logs" / "sync_watchlist.log").write_text("ok\n", encoding="utf-8")
-    # 19:00 的三件套同理：默认造齐，只在专门测「缺产物」的用例里删掉。
+    # 19:00 的两件套同理：默认造齐，只在专门测「缺产物」的用例里删掉。
     (root / "data" / "daily_reports").mkdir(parents=True)
-    for suffix in ("-alerts.md", "-sentiment.md", "-summary.json"):
+    for suffix in ("-alerts.md", "-sentiment.md"):
         (root / "data" / "daily_reports" / f"{TODAY}{suffix}").write_text(
             "ok\n", encoding="utf-8"
         )
@@ -627,17 +627,16 @@ def test_peak_realerts_after_recovery_then_recurrence(tmp_path):
 
 
 def test_missing_report_artifact_is_reported_once(tmp_path):
-    """日报产物由两个不同的 job 写，缺哪个就报哪个，别把三个一起喊。"""
+    """日报产物由两个不同的 job 写，缺哪个就报哪个，别把两个一起喊。"""
     root = _fixture(tmp_path, {"a1": _NORMAL_BODY})
     monitor = _monitor_fixture(tmp_path, _OK_GROUPS)
-    (monitor / "data" / "daily_reports" / f"{TODAY}-summary.json").unlink()
+    (monitor / "data" / "daily_reports" / f"{TODAY}-alerts.md").unlink()
 
     code, out = _run(root, mode="eod", monitor=monitor)
 
     assert code == 0
     assert out.count("缺") == 1, f"只缺一个文件却报了几条：{out}"
-    assert "-summary.json" in out
-    assert "-alerts.md" not in out
+    assert "-alerts.md" in out
     assert "-sentiment.md" not in out
 
 
@@ -659,7 +658,7 @@ def test_artifact_gate_waits_until_after_the_1900_job(tmp_path):
     """19:00 的产物 19:04 才落盘，而 eod 模式 18 点就生效 —— 早了不判，免得误报。"""
     root = _fixture(tmp_path, {"a1": _NORMAL_BODY})
     monitor = _monitor_fixture(tmp_path, _OK_GROUPS)
-    for suffix in ("-alerts.md", "-sentiment.md", "-summary.json"):
+    for suffix in ("-alerts.md", "-sentiment.md"):
         (monitor / "data" / "daily_reports" / f"{TODAY}{suffix}").unlink()
 
     code, out = _run(root, mode="eod", monitor=monitor, artifact_hour=99)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
-from analyze_opencli_usage import SITE_OPERATIONS  # noqa: E402
+from analyze_opencli_usage import LOCAL_PLUGIN_OPERATIONS, SITE_OPERATIONS  # noqa: E402
 
 from plugin_source import resolve_plugin_dir  # noqa: E402
 
@@ -54,13 +54,13 @@ def test_every_plugin_command_is_a_known_site_operation():
     """
     commands = plugin_commands()
     assert commands, f"{PLUGIN_DIR} 里没抽到任何命令 —— 结构变了，请同步这个测试"
-    missing = {
-        name: where for name, where in commands.items() if name not in SITE_OPERATIONS
-    }
+    known = SITE_OPERATIONS | LOCAL_PLUGIN_OPERATIONS
+    missing = {name: where for name, where in commands.items() if name not in known}
     assert not missing, (
-        "插件提供了这些命令，但 analyze_opencli_usage 的 SITE_OPERATIONS 不认识它们 —— "
-        f"改名后站点请求会被静默算进「本地命令」桶：{missing}\n"
-        f"（当前 SITE_OPERATIONS = {sorted(SITE_OPERATIONS)}）"
+        f"插件提供了这些命令，但 analyze_opencli_usage 不认识它们（SITE_OPERATIONS ∪ "
+        f"LOCAL_PLUGIN_OPERATIONS）—— 改名后站点请求会被静默算进「本地命令」桶：{missing}\n"
+        f"（当前 SITE_OPERATIONS = {sorted(SITE_OPERATIONS)}，"
+        f"LOCAL_PLUGIN_OPERATIONS = {sorted(LOCAL_PLUGIN_OPERATIONS)}）"
     )
 
 
@@ -69,11 +69,12 @@ def test_plugin_command_extraction_actually_sees_all():
 
     2026-10-13：`xiaohongshu search` 的覆盖已从插件移除（改用官方基线，理由见
     opencli-adapters/CONTRACT.md §2.7），故 7 → **6** 条；
-    2026-11-09：`xueqiu hot` 随价值投资日报热榜功能下线一并移除，7 → **6** 条。
+    2026-11-09：`xueqiu hot` 随价值投资日报热榜功能下线一并移除，7 → **6** 条；
+    2026-11-15：新增 `lifecycle sweep`（页面回收，见 opencli-adapters README），6 → **7** 条。
     """
     commands = plugin_commands()
-    assert len(commands) == 6, (
-        f"应该抽到 6 条命令，实际 {len(commands)} 条：{sorted(commands)} —— "
+    assert len(commands) == 7, (
+        f"应该抽到 7 条命令，实际 {len(commands)} 条：{sorted(commands)} —— "
         "解析逻辑或插件结构变了"
     )
     assert "article" in commands and commands["article"] == "article.js"

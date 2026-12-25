@@ -23,6 +23,7 @@ cron-watch 每 30 分钟调起一次。00:00 那一轮里：
 
     python3 -m pytest tests/test_check_daily_health_before_due.py -q
 """
+
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path

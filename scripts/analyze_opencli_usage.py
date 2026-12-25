@@ -63,6 +63,12 @@ ADAPTER_LOG = Path("~/.opencli/adapter-calls.jsonl").expanduser()
 # 只列 `browser:open`（**会真导航到目标站点**那一个）。`browser:get/extract/close`
 # 只跟已打开的本地标签页交互、不发站点请求 —— 把它们一起算作「覆盖不到」会把一个
 # 无害的本地操作说成风险，反而把真正该看的那个淹掉。
+# 插件提供的**不发任何站点请求**的操作（`opencli lifecycle sweep` 只对本地 daemon 发
+# `close-window`，页面回收用，2026-11-15 起）。它们必须在这里登记：命令名守卫
+# （tests/test_opencli_command_names.py）要求「插件的每条命令都被本文件认识」，
+# 但**不能**混进 SITE_OPERATIONS —— 那会把本地维护动作算进站点请求峰值，口径就脏了。
+LOCAL_PLUGIN_OPERATIONS = frozenset({"sweep"})
+
 UNCOVERED_OPERATION_PREFIXES = ("browser:open",)
 
 # 熔断器拦下调用时，会把 `OPENCLI_PROFILE` 指向这个**哨兵 profile 名**，opencli 于是
