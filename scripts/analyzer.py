@@ -13,6 +13,7 @@ import sys
 import json
 import re
 import time
+import difflib
 from datetime import datetime
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -620,6 +621,10 @@ class ArticleAnalyzer:
             scores = calculate_priority_score(article, analysis)
             priority = classify_priority(article, analysis)
             priority, demoted = _demote_if_pnl_showoff(priority, analysis)
+            # 转载封顶在晒收益降级之后叠加：两者互不覆盖，先记先得的降级原因
+            _p2, _d2 = _demote_if_reprint(priority, article)
+            if _d2:
+                priority, demoted = _p2, _d2
 
             return {
                 'quality_passed': True,
@@ -1244,6 +1249,35 @@ class ArticleAnalyzer:
 # ============ 报告生成器 ============
 
 
+# 转载/汇编识别（2026-11-12 用户 review 后加）
+# 起因：11-12 必读 4 篇里 2 篇是转载——「10位世界级投资大佬的100句投资心得
+# 文章来源：BWCHINESE中文网」和「光互联行业深度…（慧博出品）」。下钻 9 篇里
+# 慧博这个二手汇编号占 3 篇（33%）。问题不在转载本身（卖方研报有信息量），
+# 在于转载/汇编与雪球大V原创混在同一套评分里：汇编长文因为「长 + 结构完整」
+# 天然拿高分，长期挤占必读位。
+# 处置：转载/汇编一律封顶「值得关注」。
+# 简化说明：原设想是「命中当日主标的且有增量数据可保留必读」，但「增量数据」
+# 无法离线可靠判定，宁可简单可解释。
+REPRINT_ACCOUNTS = {'慧博', '慧博智能投研', '慧博投研资讯'}
+REPRINT_TITLE_MARKERS = ('文章来源', '慧博出品', '转载', '（转）', '(转)')
+
+
+def _is_reprint(article: dict) -> bool:
+    """作者是二手汇编号，或标题自带转载标记 → 视为转载。"""
+    author = (article.get('author') or '').strip()
+    if author in REPRINT_ACCOUNTS:
+        return True
+    title = article.get('title') or ''
+    return any(m in title for m in REPRINT_TITLE_MARKERS)
+
+
+def _demote_if_reprint(priority: str, article: dict) -> tuple[str, str | None]:
+    """转载/汇编封顶「值得关注」。返回 `(priority, demoted_reason)`。"""
+    if priority == 'must_read' and _is_reprint(article):
+        return 'worth_reading', 'reprint'
+    return priority, None
+
+
 def _demote_if_pnl_showoff(
     priority: str, analysis: dict | None
 ) -> tuple[str, str | None]:
@@ -1271,6 +1305,37 @@ def _article_url(article: dict) -> str:
     return article.get('url') or (
         f"https://xueqiu.com/{article.get('user_id', '')}/{article.get('article_id', '')}"
     )
+
+
+_SENT_END = '。！？；!?;'
+_SENT_SOFT = '，,、：:'
+
+
+def difflib_ratio(a: str, b: str) -> float:
+    """两段文本的相似度（0~1）。用于风险段的近似去重。"""
+    return difflib.SequenceMatcher(None, a or '', b or '').ratio()
+
+
+def clip_sentence(text: str, limit: int = 120) -> str:
+    """按句边界截断，不把句子从中间劈开。
+
+    2026-11-12 修：风险段原先是 `key_risk[:120]` 硬切，产出
+    「…削弱企业扩产和就业收入创…」这种断在词中间的句子。
+    优先收在句末标点；句末标点太靠前（<50%）就退到逗号并加省略号。
+    """
+    if not text:
+        return ''
+    t = text.strip()
+    if len(t) <= limit:
+        return t
+    head = t[:limit]
+    cut = max(head.rfind(c) for c in _SENT_END)
+    if cut >= limit * 0.5:
+        return t[: cut + 1]
+    cut = max(head.rfind(c) for c in _SENT_SOFT)
+    if cut >= limit * 0.5:
+        return t[:cut] + '…'
+    return head + '…'
 
 
 def generate_daily_report(
@@ -1384,7 +1449,15 @@ def generate_daily_report(
 
     has_core = False
     all_risks = []
-    # 先处理必读文章的核心观点
+    # 2026-11-12 修「早报有重复文章」：同一作者就同一事件写两篇长短稿时，
+    # 原逻辑一篇一条，产出多条近义要点（如海豚研究君两条 CoreWeave、价值投资新经济
+    # 两条阿里 PN15），看起来像重复文章。实测原文相似度只有 6.7% / 18.7%，
+    # 不是抓重，是摘要层没聚合。
+    # 处置：按 (作者, 主标的) 聚合 —— 留信息量最高的一条做主，其余降为「另：」，
+    # 差异点保留但不重复念两遍。
+    core_items: dict = {}
+    core_order: list = []
+
     for article, result in zip(articles, results):
         if not result.get('quality_passed') or not result.get('analysis'):
             continue
@@ -1394,22 +1467,54 @@ def generate_daily_report(
 
         analysis = result['analysis']
         author = article.get('author', '匿名')
-        summary = analysis.get('summary', '')
-        stocks = analysis.get('related_stocks', [])
+        summary = (analysis.get('summary') or '').strip()
+        stocks = analysis.get('related_stocks', []) or []
         stock_str = '、'.join(stocks[:2]) if stocks else ''
+        try:
+            score = int((result.get('scores') or {}).get('total') or 0)
+        except (TypeError, ValueError):
+            score = 0
 
         if summary:
-            if stock_str:
-                lines.append(f"- **{author}**「{stock_str}」：{summary}")
-            else:
-                lines.append(f"- **{author}**：{summary}")
             has_core = True
+            key = (author, stocks[0] if stocks else '')
+            item = core_items.get(key)
+            if item is None:
+                core_items[key] = {
+                    'author': author,
+                    'stock_str': stock_str,
+                    'summary': summary,
+                    'alt': [],
+                    'score': score,
+                    'n': 1,
+                }
+                core_order.append(key)
+            else:
+                item['n'] += 1
+                if score > item['score']:
+                    # 更完整的那篇当主角，原来那条降级为补充
+                    item['alt'].append(item['summary'])
+                    item['summary'], item['score'] = summary, score
+                    item['stock_str'] = stock_str or item['stock_str']
+                else:
+                    item['alt'].append(summary)
 
-        # 收集关键风险
+        # 收集关键风险（存全文，渲染时再按句截断）
         da = analysis.get('deep_analysis', {})
         key_risk = da.get('key_risks', '')
         if key_risk and len(key_risk) > 10:
-            all_risks.append(key_risk[:120])
+            all_risks.append(key_risk)
+
+    for key in core_order:
+        it = core_items[key]
+        head = f"- **{it['author']}**" + (
+            f"「{it['stock_str']}」" if it['stock_str'] else ''
+        )
+        line = f"{head}：{it['summary']}"
+        if it['alt']:
+            teasers = [clip_sentence(s, 60) for s in it['alt'][:2] if s.strip()]
+            line += f"（共 {it['n']} 篇，另：{'；'.join(teasers)}）"
+        lines.append(line)
 
     if not has_core:
         lines.append("暂无核心观点提炼")
@@ -1419,8 +1524,17 @@ def generate_daily_report(
     lines.append("### ⚠️ 风险与机会")
     lines.append("")
     if all_risks:
-        for risk in list(set(all_risks))[:5]:
-            lines.append(f"- {risk}{'...' if len(risk) >= 120 else ''}")
+        # 精确去重 → 近似去重（同一事件的多篇会写出近乎一样的风险段，如今天两条
+        # 阿里 PN15）→ 按句截断，不再从词中间劈开
+        seen = []
+        for risk in sorted(set(all_risks), key=len, reverse=True):
+            if any(difflib_ratio(risk, s) > 0.6 for s in seen):
+                continue
+            seen.append(risk)
+            if len(seen) >= 5:
+                break
+        for risk in seen:
+            lines.append(f"- {clip_sentence(risk, 120)}")
     else:
         lines.append("今日无集中风险提示")
 
@@ -1632,6 +1746,10 @@ def _format_article(
     lines.append(f"- **链接**：{url}")
     lines.append(f"- **字数**：{word_count} 字{word_suffix}")
 
+    # 降级说明：转载/汇编被封顶时要写清楚，否则读者会问「这篇看着挺好为什么不在必读」
+    if result.get('demoted') == 'reprint':
+        lines.append("- **降级**：转载/汇编类，封顶「值得关注」")
+
     # 显示评分信息
     scores = result.get('scores')
     if scores:
@@ -1726,6 +1844,8 @@ def _format_article_brief(index: int, article: dict, result: dict | None) -> Lis
         lines.append(f"   - ⚠️ {', '.join(result.get('issues', []))}")
     elif result.get('demoted') == 'pnl_showoff':
         lines.append('   - ⚠️ 晒收益/账户流水，已降到参考')
+    elif result.get('demoted') == 'reprint':
+        lines.append('   - ⚠️ 转载/汇编，已降到值得关注')
 
     return lines
 

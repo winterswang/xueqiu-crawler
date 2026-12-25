@@ -12,6 +12,7 @@ W32 2026-07-20 改造：只同步日报中分类为 🔴必读/🟡值得关注/
 """
 
 import sys
+import os
 import json
 import shutil
 import hashlib
@@ -45,7 +46,11 @@ logger = logging.getLogger(__name__)
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_DIR / "data"
 SYNC_STATE_FILE = DATA_DIR / ".ima_raw_sync_state.json"
-KB_ID = "_gi4FCt1TSGAGMETEKONaWB4jBog1i3aukvR7usNDYQ="
+# 2026-11-12：旧 id "_gi4FCt1…" 已失效，create_media 一律返回
+# 220004 invalid or outdated knowledge_base_id —— 导致 11-07 起每日 6~20 篇原文
+# 全部上传失败，而本脚本「非阻塞」设计只打日志、流程照报成功，连续多日无人发现。
+# 改为从 KB 名称「雪球内容数据」现查得到的有效 id，并支持环境变量覆盖。
+KB_ID = os.environ.get("XQ_IMA_KB_ID") or "ima_kb_4VpLwCI5"  # 雪球内容数据
 KB_NAME = "雪球内容数据"
 
 

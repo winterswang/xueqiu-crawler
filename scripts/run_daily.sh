@@ -183,19 +183,56 @@ if [ "$MODE" != "skip-crawl" ]; then
 fi
 
 # === 分析 + 发布阶段（--crawl-only 时跳过） ===
+# --crawl-only 时下面的分析段整体跳过，但收尾的硬失败判定在段外，
+# 所以必须在段外先初始化，避免引用未定义变量。
+STEP_FAILED=""
+
 if [ "$MODE" != "crawl-only" ]; then
     # 3. 生成分析报告（MINIMAX_API_KEY 从 .env 或环境变量读取）
     echo "[3/6] 生成分析报告..." >> "$LOG_FILE"
     $PYTHON_BIN scripts/generate_report.py --limit 50 >> "$LOG_FILE" 2>&1
 
+    # 硬失败收集器（2026-11-12 收口「失败不再静默」）
+    # 背景：知识库同步 10-23~11-12 连续 21 天 100% 失败（KB_ID 失效 → 220004），
+    # 每天照打「同步完成！成功: 0」然后 exit 0，hermes 记 completed successfully，
+    # 无人知晓。同类还有 4 次「日报文件不存在」→ 笔记链接为空（当日重试都救回来了，
+    # 所以没造成整日丢失，但当时同样无人知道）。
+    # 规则：全失败(成功=0) 或 失败率>50% 才算硬失败，让调度器记 FAILED；
+    # 零星失败只记 ⚠️，避免噪音把告警训练成背景色。
+
     # 4. 发布到 IMA 笔记并发送链接
     echo "[4/6] 发布到 IMA 笔记..." >> "$LOG_FILE"
     IMA_NOTE_URL=$($PYTHON_BIN scripts/publish_daily_report.py 2>&1 | grep -oE 'https://ima\.qq\.com/note/[a-zA-Z0-9]+' | head -1)
     echo "IMA 笔记: $IMA_NOTE_URL" >> "$LOG_FILE"
-    
-    # 5. 增量同步当日爬取的原始文章到IMA雪球内容知识库（非阻塞，失败不影响主流程）
+    # 空链接 = 发布失败（历史上 4 次，全部因日报文件不存在）。没有笔记就没有日报，
+    # 这是硬失败，不能只写一行日志。
+    if [ -z "$IMA_NOTE_URL" ]; then
+        echo "[4/6] ❌ 未取到 IMA 笔记链接 —— 发布失败" >> "$LOG_FILE"
+        STEP_FAILED="${STEP_FAILED}发布无链接;"
+    fi
+
+    # 5. 增量同步当日爬取的原始文章到IMA雪球内容知识库
+    # 分级：全失败或失败率>50% → 硬失败；零星失败 → 只告警
     echo "[5/6] 同步原始文章到IMA知识库..." >> "$LOG_FILE"
-    $PYTHON_BIN scripts/sync_raw_articles_to_ima.py >> "$LOG_FILE" 2>&1 || echo "原始文章同步失败（不影响主流程）" >> "$LOG_FILE"
+    SYNC_OUT=$(mktemp)
+    SYNC_RC=0
+    $PYTHON_BIN scripts/sync_raw_articles_to_ima.py > "$SYNC_OUT" 2>&1 || SYNC_RC=$?
+    cat "$SYNC_OUT" >> "$LOG_FILE"
+    SYNC_COUNTS=$(grep -oE '成功: [0-9]+, 失败: [0-9]+' "$SYNC_OUT" | tail -1 | grep -oE '[0-9]+' | tr '\n' ' ')
+    set -- $SYNC_COUNTS
+    SYNC_S=${1:-0}
+    SYNC_F=${2:-0}
+    # 有失败记录但没解析到计数 → 不能当成功
+    if [ "$SYNC_RC" -ne 0 ]; then
+        SYNC_TOTAL=$((SYNC_S + SYNC_F))
+        if [ "$SYNC_S" -eq 0 ] || { [ "$SYNC_TOTAL" -gt 0 ] && [ $((SYNC_F * 2)) -gt "$SYNC_TOTAL" ]; }; then
+            echo "[5/6] ❌ 原文同步失败率过高（成功 $SYNC_S / 失败 $SYNC_F）→ 本轮标记失败" >> "$LOG_FILE"
+            STEP_FAILED="${STEP_FAILED}原文同步(成功${SYNC_S}/失败${SYNC_F});"
+        else
+            echo "[5/6] ⚠️ 原文同步部分失败（成功 $SYNC_S / 失败 $SYNC_F），未过阈值，不阻塞主流程" >> "$LOG_FILE"
+        fi
+    fi
+    rm -f "$SYNC_OUT"
     
     # 6. 生成飞书摘要
     echo "[6/6] 生成飞书推送摘要..." >> "$LOG_FILE"
@@ -203,6 +240,14 @@ if [ "$MODE" != "crawl-only" ]; then
     echo "📊 价值投资日报 - $(date +%Y-%m-%d)" >> "$LOG_FILE"
     IMA_NOTE_URL="$IMA_NOTE_URL" $PYTHON_BIN scripts/push_feishu.py 2>&1 | tee -a "$LOG_FILE"
     echo "========================================" >> "$LOG_FILE"
+fi
+
+# 硬失败必须以非零退出码交给调度器，否则 hermes 只看到 exit 0 就记「成功」。
+# 这就是 10-23~11-12 连续 21 天全挂而无人知晓的最后一层原因。
+if [ -n "$STEP_FAILED" ]; then
+    echo "[$(date)] ❌ 流程结束，但存在硬失败: $STEP_FAILED" >> "$LOG_FILE"
+    echo "========================================" >> "$LOG_FILE"
+    exit 1
 fi
 
 echo "[$(date)] 流程执行完成" >> "$LOG_FILE"
