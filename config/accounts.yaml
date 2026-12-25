@@ -94,3 +94,8 @@ accounts:
   id: '3770558188'
   name: 青侨阳光
   url: https://xueqiu.com/u/3770558188
+- description: ''
+  enabled: true  # 2026-10-30 主人要求新增（18:21 冒烟爬取实证可用，昵称已回填）
+  id: '1830611415'
+  name: Conan的投资笔记
+  url: https://xueqiu.com/u/1830611415
