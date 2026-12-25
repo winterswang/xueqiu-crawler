@@ -1,6 +1,6 @@
 # Crawl Gateway 生产迁移执行方案
 
-> 状态：待执行 | 前置设计：docs/crawl_gateway_design.md | 更新：2026-10-07
+> 状态：Step 1–4 已完成（生产已切 `CRAWL_ENGINE=gateway`），Step 5 归档收尾待观察后执行 | 前置设计：docs/crawl_gateway_design.md | 更新：2026-12-25
 
 ## 1. 现状盘点
 
@@ -21,7 +21,7 @@
 |---|---|---|---|
 | G1 | .last_crawl_stats.json 未导出 | ✅ 已解决 | compatibility.export_last_crawl_stats 在 run --execute 后导出，字段与旧版对齐 |
 | G2 | 无 shadow 对比机制 | ✅ 已解决 | Step 3 已实现 `CRAWL_ENGINE=shadow` 开关 + scripts/compare_crawl_outputs.py（当天文章集合 / 统计数值 / 基线与失败分类，退出码 0/1/2） |
-| G3 | run_daily.sh 无引擎开关 | 阻塞 | 爬取步骤硬编码 crawler_nodriver.py --all --max 20 |
+| G3 | run_daily.sh 无引擎开关 | ✅ 已解决 | `CRAWL_ENGINE=legacy|gateway|shadow` 已上线，生产默认走 `gateway` |
 | G4 | 无 verify / retry-failed 命令 | ✅ 已解决 | Step 2 已实现 verify（预检，exit 1 表示不过）与 retry-failed（按 task 状态重放，不越熔断） |
 | G5 | 登录态预检不在 gateway 流程 | 建议 | run_daily.sh 第 1 步 cookies.py --check 暂时保留在脚本层即可 |
 | G6 | nodriver backend 是旧爬虫薄封装 | 非阻塞 | 每任务起停浏览器，效率低但行为正确；Phase 6 再原生会话化 |
@@ -118,9 +118,9 @@ run_daily.sh 的引擎分支行为：
 - `gateway`：先 `verify` 再 `run`，失败即中止整个流水线——与旧链路爬取失败时的现状行为保持一致（断供窗口最多一个 cron 周期，见风险表）。
 - `shadow`：legacy 照常写 `data/`（生产链路，失败即中止）。**影子不在本脚本里** —— 见 `scripts/run_shadow.sh` 与 09:30 的独立调度；它的日志写在 `logs/shadow_daily.log`（不掺进 `cron_daily.log`，那是巡检用来判断生产状态的）。未知 `CRAWL_ENGINE` 值在取 cron 锁之前就报错退出，不留锁、不写生产日志。
 
-### Step 4：切换生产（G3）
+### Step 4：切换生产（G3）— ✅ 已完成（并叠加 V2.0 采集优化）
 
-改动：run_daily.sh 爬取步骤按 CRAWL_ENGINE 分派：
+改动：run_daily.sh 爬取步骤按 CRAWL_ENGINE 分派（生产已启用 `CRAWL_ENGINE=gateway`），V2.0 同步在 `crawl_gateway/adapters/xueqiu.py` 新增 `data/skip_cache.json`（TTL 7 天丢弃去重）与 `other_probe_limit: 3→2` 及 `publish_ts` 绝对时间解析：
 
 ```
 if [ "$CRAWL_ENGINE" = "gateway" ]; then

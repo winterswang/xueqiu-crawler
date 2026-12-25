@@ -1,3 +1,5 @@
+> **⚠️ 废弃标注（2026-12-25）**：本规范对应的旧版 PNG 信息卡片脚本（`publish_daily_report_v3.py` / `stock_card_generator.py`）已删除/废弃，不再维护。现行飞书交互卡片 V2（`scripts/feishu_card_v2.py` + `scripts/push_feishu.py`）与单文件 HTML 加强版（`scripts/report_v2/render_html.py`）规范请见 [docs/report_v2.md](report_v2.md) 与 [docs/report_design.md](report_design.md)。
+
 # 价值投资日报信息卡片设计规范
 
 **版本**: V2.0  
