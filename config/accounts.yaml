@@ -15,7 +15,7 @@ accounts:
   name: 海豚研究君
   url: https://xueqiu.com/u/6249637706
 - description: ''
-  enabled: true
+  enabled: false  # 2026-12-25 W-01 休眠停用保留（不删不换）
   id: '9951187724'
   name: MZInvest
   url: https://xueqiu.com/u/9951187724
@@ -70,7 +70,7 @@ accounts:
   name: 慧博
   url: https://xueqiu.com/u/3966435964
 - description: ''
-  enabled: true
+  enabled: false  # 2026-12-25 W-01 休眠停用保留（不删不换）
   id: '1425236713'
   name: 用户1425236713
   url: https://xueqiu.com/u/1425236713

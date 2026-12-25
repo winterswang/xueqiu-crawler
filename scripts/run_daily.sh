@@ -60,6 +60,21 @@ case "$CRAWL_ENGINE" in
     *) echo "未知 CRAWL_ENGINE: $CRAWL_ENGINE（可用: legacy / gateway / shadow）" >&2; exit 1 ;;
 esac
 
+# 日报版本开关（V2.0 切换 / 1 行回退开关）
+#   REPORT_VERSION=v1       → 原 V1 入口（默认，完全保持原样）
+#   REPORT_VERSION=v2       → V2 入口（generate_report_v2.py）
+#   REPORT_V2_SHADOW=1      → V2 影子模式：仅写 data/daily_reports_v2/，绝对跳过
+#                             IMA 发布 / KB 同步 / 飞书推卡
+REPORT_VERSION="${REPORT_VERSION:-v1}"
+case "$REPORT_VERSION" in
+    v1|v2) ;;
+    *) echo "未知 REPORT_VERSION: $REPORT_VERSION（可用: v1 / v2）" >&2; exit 1 ;;
+esac
+REPORT_V2_SHADOW="${REPORT_V2_SHADOW:-0}"
+ANALYSIS_CONCURRENCY="${ANALYSIS_CONCURRENCY:-4}"
+ANALYSIS_DEADLINE="${ANALYSIS_DEADLINE:-08:17}"
+CARD_V2_ENABLED="${CARD_V2_ENABLED:-0}"
+
 # 释放并发锁。只由 EXIT trap 的**末尾**调用。
 #
 # 为什么从 cleanup 里拆出来（2026-10-12）：cleanup 会在爬取阶段结束时被调用一次
@@ -144,7 +159,9 @@ cd "$PROJECT_DIR"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 
 # === 爬取阶段（--skip-crawl 时跳过） ===
+CRAWL_SECONDS=0
 if [ "$MODE" != "skip-crawl" ]; then
+    CRAWL_START_TS=$(date +%s)
     # 1. 检查登录态
     echo "[1/6] 检查登录态..." >> "$LOG_FILE"
     $PYTHON_BIN scripts/cookies.py --check >> "$LOG_FILE" 2>&1 || echo "Cookies 未配置（nodriver 将直接尝试）" >> "$LOG_FILE"
@@ -180,6 +197,8 @@ if [ "$MODE" != "skip-crawl" ]; then
     # 并发锁不在这里释放（见 release_lock）。
     echo "[清理] 释放浏览器资源..." >> "$LOG_FILE"
     cleanup_chromium
+    CRAWL_END_TS=$(date +%s)
+    CRAWL_SECONDS=$((CRAWL_END_TS - CRAWL_START_TS))
 fi
 
 # === 分析 + 发布阶段（--crawl-only 时跳过） ===
@@ -188,9 +207,36 @@ fi
 STEP_FAILED=""
 
 if [ "$MODE" != "crawl-only" ]; then
-    # 3. 生成分析报告（MINIMAX_API_KEY 从 .env 或环境变量读取）
-    echo "[3/6] 生成分析报告..." >> "$LOG_FILE"
-    $PYTHON_BIN scripts/generate_report.py --limit 50 >> "$LOG_FILE" 2>&1
+    # 3. 生成分析报告（按 REPORT_VERSION 分流：v1 保持原样，v2 走新入口）
+    if [ "$REPORT_VERSION" = "v2" ]; then
+        if [ "$REPORT_V2_SHADOW" = "1" ]; then
+            echo "[3/6] 生成分析报告（V2 影子模式 → data/daily_reports_v2/）..." >> "$LOG_FILE"
+            $PYTHON_BIN scripts/generate_report_v2.py \
+                --limit 50 \
+                --shadow \
+                --concurrency "$ANALYSIS_CONCURRENCY" \
+                --deadline-time "$ANALYSIS_DEADLINE" \
+                --crawl-seconds "$CRAWL_SECONDS" >> "$LOG_FILE" 2>&1
+            echo "[SHADOW] REPORT_V2_SHADOW=1：已严格跳过 IMA 发布 / KB 同步 / 飞书推送" >> "$LOG_FILE"
+        else
+            echo "[3/6] 生成分析报告（V2 正式模式，并发=$ANALYSIS_CONCURRENCY，截止=$ANALYSIS_DEADLINE）..." >> "$LOG_FILE"
+            $PYTHON_BIN scripts/generate_report_v2.py \
+                --limit 50 \
+                --concurrency "$ANALYSIS_CONCURRENCY" \
+                --deadline-time "$ANALYSIS_DEADLINE" \
+                --crawl-seconds "$CRAWL_SECONDS" >> "$LOG_FILE" 2>&1
+        fi
+    else
+        echo "[3/6] 生成分析报告（V1）..." >> "$LOG_FILE"
+        $PYTHON_BIN scripts/generate_report.py --limit 50 >> "$LOG_FILE" 2>&1
+    fi
+
+    # V2 影子模式到此为止：绝不发布 IMA、绝不同步 KB、绝不发飞书卡
+    if [ "$REPORT_VERSION" = "v2" ] && [ "$REPORT_V2_SHADOW" = "1" ]; then
+        echo "[$(date)] 影子流程执行完成（未触碰外部发布通道）" >> "$LOG_FILE"
+        echo "========================================" >> "$LOG_FILE"
+        exit 0
+    fi
 
     # 硬失败收集器（2026-11-12 收口「失败不再静默」）
     # 背景：知识库同步 10-23~11-12 连续 21 天 100% 失败（KB_ID 失效 → 220004），
@@ -234,11 +280,17 @@ if [ "$MODE" != "crawl-only" ]; then
     fi
     rm -f "$SYNC_OUT"
     
-    # 6. 生成飞书摘要
+    # 6. 生成飞书摘要（CARD_V2_ENABLED=1 时同步写 {date}.card.json 供 wrapper 发卡）
     echo "[6/6] 生成飞书推送摘要..." >> "$LOG_FILE"
     echo "========================================" >> "$LOG_FILE"
     echo "📊 价值投资日报 - $(date +%Y-%m-%d)" >> "$LOG_FILE"
-    IMA_NOTE_URL="$IMA_NOTE_URL" $PYTHON_BIN scripts/push_feishu.py 2>&1 | tee -a "$LOG_FILE"
+    if [ "$CARD_V2_ENABLED" = "1" ]; then
+        IMA_NOTE_URL="$IMA_NOTE_URL" $PYTHON_BIN scripts/push_feishu.py \
+            --card-json "$PROJECT_DIR/data/daily_reports/${DATE}.card.json" \
+            2>&1 | tee -a "$LOG_FILE"
+    else
+        IMA_NOTE_URL="$IMA_NOTE_URL" $PYTHON_BIN scripts/push_feishu.py 2>&1 | tee -a "$LOG_FILE"
+    fi
     echo "========================================" >> "$LOG_FILE"
 fi
 
