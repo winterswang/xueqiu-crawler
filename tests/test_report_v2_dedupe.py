@@ -322,3 +322,38 @@ def test_metrics_detects_v1_baseline_issues_on_2026_12_25():
     assert metrics["analysis_header_count"] >= 6
     assert metrics["title_truncated_ratio"] > 0.5
     assert metrics["template_empty_dims"] >= 1
+
+
+def test_meta_line_ratio_new_caliber_excludes_required_lines():
+    """V2.1 C 新口径：必需行（作者/相关股票/可核数据/文末元信息）不计入 meta_line_ratio。"""
+    md = (
+        "- **作者**：某作者 · **发布**：08:00 · **链接**：https://xueqiu.com/1/1\n"
+        "- **相关股票**：腾讯控股(00700.HK)\n"
+        "- **可核数据**：营收 100 亿\n"
+        "正文内容若干，作为非元信息正文行存在。\n"
+        "*报告生成时间：2026-12-26 08:00:00*\n"
+        "*分析模型：deepseek-v4-1-flash-260910*\n"
+        "*爬取状态：✅ 全部成功*\n"
+        "*新增文章：5 篇*\n"
+    )
+    m = compute_report_metrics(md, [], model_name="deepseek-v4-1-flash-260910")
+    assert m["meta_line_ratio"] == 0.0
+    assert m["meta_required_ratio"] > 0.0
+    assert m["model_name_count"] == 1
+
+
+def test_meta_line_ratio_new_caliber_counts_redundant_lines():
+    """V2.1 C 新口径：冗余元信息行（字数/评分/`**总结**：`/`**…分析：**`）计入 meta_line_ratio。"""
+    md = (
+        "- **字数**：3000\n"
+        "- **评分**：72\n"
+        "**总结**：这是篇末总结\n"
+        "**深度 分析：**\n"
+        "正文内容若干，作为非元信息正文行存在。\n"
+    )
+    m = compute_report_metrics(md, [], model_name="deepseek-v4-1-flash-260910")
+    # 4 条冗余元信息行 / 5 行非空 = 0.8
+    assert m["meta_line_ratio"] == 0.8
+    assert m["meta_required_ratio"] == 0.0
+    assert m["analysis_header_count"] == 1
+    assert m["summary_line_count"] == 1

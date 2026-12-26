@@ -369,19 +369,31 @@ def apply_dedupe_rules(
 
 # ============ 质量指标 metrics 计算（写进 {date}.json） ============
 
-_META_LINE_PREFIXES = (
-    "- **作者**：",
-    "- **链接**：",
-    "- **字数**：",
-    "- **评分**：",
-    "- **相关股票**：",
-    "- **主题归类**：",
-    "- **降级**：",
-    "*报告生成时间：",
-    "*分析模型：",
-    "*爬取状态：",
-    "*新增文章：",
+# V2.1 C 指标口径：必需元信息行（必要的溯源 / 数据 / 文末元信息，不计入 meta_line_ratio）
+META_REQUIRED_PREFIXES = (
+    "- **作者**",
+    "- **链接**",
+    "- **相关股票**",
+    "- **可核数据**",
+    "- **长文截断**",
+    "- **来源说明**",
+    "- **降级**",
+    "*报告生成时间",
+    "*分析模型",
+    "*爬取状态",
+    "*新增文章",
 )
+
+# V2.1 C 指标口径：冗余元信息行（模板瘦身目标，计入 meta_line_ratio）
+META_REDUNDANT_PREFIXES = (
+    "- **字数**",
+    "- **评分**",
+    "- **主题归类**",
+)
+
+# 冗余元信息行：`**… 分析：**` / `**总结**：` 整行（与必需行互斥）
+META_ANALYSIS_HEADER_RE = r"^\*\*[^\n*]+分析[：:]\*\*\s*$"
+META_SUMMARY_LINE_RE = r"^\*\*总结\*\*[：:]"
 
 
 def _extract_sentences(md_text: str, min_chars: int = 20) -> list[str]:
@@ -512,19 +524,30 @@ def compute_report_metrics(
                 header_risk_same_source += 1
                 break
 
-    # 4. DD-3: 模型名出现次数、`**… 分析：**` 计数、元信息占比
+    # 4. DD-3: 模型名出现次数、`**… 分析：**` 计数、元信息占比（V2.1 C 新口径）
     analysis_header_count = len(
-        re.findall(r"^\*\*[^\n*]+分析：\*\*$", md_text, re.MULTILINE)
+        re.findall(r"^\*\*[^\n*]+分析[：:]\*\*\s*$", md_text, re.MULTILINE)
     )
     model_name_count = md_text.count(model_name) if model_name else 0
-    meta_chars = 0
-    for line in md_text.splitlines():
+    # 新口径：只统计冗余元信息行（字数/评分/主题归类/`**…分析：**`/`**总结**：`/重复模型名），
+    # 排除必需行（作者/链接/相关股票/可核数据/长文截断/降级/文末时间·模型·爬取状态·新增文章）。
+    non_empty_lines = [ln for ln in md_text.splitlines() if ln.strip()]
+    required_lines = 0
+    redundant_lines = 0
+    for line in non_empty_lines:
         st = line.strip()
-        if st.startswith(_META_LINE_PREFIXES) or re.match(
-            r"^\*\*[^\n*]+分析：\*\*$", st
+        if st.startswith(META_REQUIRED_PREFIXES) or st.startswith("**可核数据："):
+            required_lines += 1
+        elif (
+            st.startswith(META_REDUNDANT_PREFIXES)
+            or re.match(META_ANALYSIS_HEADER_RE, st)
+            or re.match(META_SUMMARY_LINE_RE, st)
+            or (model_name and model_name in st and not st.startswith("*分析模型"))
         ):
-            meta_chars += len(re.sub(r"\s+", "", st))
-    meta_line_ratio = round(meta_chars / non_ws_chars, 4) if non_ws_chars > 0 else 0.0
+            redundant_lines += 1
+    total_lines = len(non_empty_lines)
+    meta_line_ratio = round(redundant_lines / total_lines, 4) if total_lines else 0.0
+    meta_required_ratio = round(required_lines / total_lines, 4) if total_lines else 0.0
 
     # 5. 标题截断率（检查 `#### N. ` 详情标题）
     detail_titles = re.findall(r"^####\s+\d+\.\s+(.+)$", md_text, re.MULTILINE)
@@ -587,6 +610,7 @@ def compute_report_metrics(
         "title_truncated_count": truncated_titles,
         "title_truncated_ratio": title_truncated_ratio,
         "meta_line_ratio": meta_line_ratio,
+        "meta_required_ratio": meta_required_ratio,
         "must_read_authors": must_read_authors,
         "template_empty_dims": template_empty_dims,
         "truncated_articles": truncated_articles,
