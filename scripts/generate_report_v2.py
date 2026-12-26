@@ -41,8 +41,10 @@ from analyzer import ArticleAnalyzer  # noqa: E402
 from generate_report import _extract_article_body  # noqa: E402
 from llm_config import load_config  # noqa: E402
 from logging_utils import get_logger, log_execution_summary  # noqa: E402
+from report_v2 import crossday  # noqa: E402
 from report_v2.dedupe import apply_dedupe_rules  # noqa: E402
 from report_v2.render_md import load_accounts_summary, render_report_v2  # noqa: E402
+from report_v2.schema import load_report_v2_config  # noqa: E402
 from report_v2.select import select_articles_v2  # noqa: E402
 from sla_guard import (  # noqa: E402
     DEFAULT_ANALYSIS_DEADLINE,
@@ -523,6 +525,25 @@ def generate_today_report_v2(
     cleaned_items, event_groups, dedupe_hits = apply_dedupe_rules(
         selected_items, return_hits=True
     )
+
+    # V2.1 D 跨日主线轻量：渲染前读近 7 日历史，给必读/值得关注打「续」标记（零 LLM）
+    crossday_cfg = load_report_v2_config().get("crossday", {}) or {}
+    if crossday_cfg.get("enabled", True):
+        try:
+            crossday_history = crossday.load_history(
+                out_dir,
+                target_date,
+                days=int(crossday_cfg.get("history_days", 7) or 7),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("跨日主线历史加载失败（已降级为 0 标记，不阻断）: %s", exc)
+            crossday_history = None
+        if crossday_history is not None:
+            for item in cleaned_items:
+                if item.priority in ("must_read", "worth_reading"):
+                    item.continuation = crossday_history.find(
+                        item.event_key, list(item.stocks or [])
+                    )
 
     finished_dt = datetime.now()
     md_text, report_json = render_report_v2(

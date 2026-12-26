@@ -45,6 +45,28 @@ DEMOTED_REASON_LABELS: dict[str, str] = dict(_DEFAULT_DEMOTED_REASON_LABELS)
 if isinstance(_SCHEMA_DEMOTED_LABELS, Mapping):
     DEMOTED_REASON_LABELS.update(_SCHEMA_DEMOTED_LABELS)
 
+# V2.1 C 指标口径：必需 / 冗余元信息行前缀与整行模式（单一来源在 dedupe.py）
+try:  # pragma: no cover
+    from report_v2.dedupe import (
+        META_ANALYSIS_HEADER_RE,
+        META_REQUIRED_PREFIXES,
+        META_REDUNDANT_PREFIXES,
+        META_SUMMARY_LINE_RE,
+    )
+except Exception:  # pragma: no cover
+    try:
+        from scripts.report_v2.dedupe import (
+            META_ANALYSIS_HEADER_RE,
+            META_REQUIRED_PREFIXES,
+            META_REDUNDANT_PREFIXES,
+            META_SUMMARY_LINE_RE,
+        )
+    except Exception:
+        META_REQUIRED_PREFIXES = ()
+        META_REDUNDANT_PREFIXES = ()
+        META_ANALYSIS_HEADER_RE = r"^\*\*[^\n*]+分析[：:]\*\*\s*$"
+        META_SUMMARY_LINE_RE = r"^\*\*总结\*\*[：:]"
+
 # ── 常量 ────────────────────────────────────────────────────────────────
 
 WEEKDAY_CN = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -294,6 +316,7 @@ def _normalize_article(raw: Any) -> dict[str, Any]:
         "tokens_out": int(d.get("tokens_out") or 0),
         "latency_ms": int(d.get("latency_ms") or 0),
         "mock": bool(d.get("mock", False)),
+        "continuation": d.get("continuation"),
     }
 
 
@@ -747,6 +770,20 @@ def _format_verifiable_facts(facts: Sequence[Mapping[str, str]]) -> str:
     return "；".join(parts)
 
 
+def _render_continuation_line(cont: Mapping[str, Any]) -> str:
+    """渲染 V2.1 跨日主线「续」行（仅详写文章、仅 `prev_count_7d >= 1` 时调用）。"""
+    prev_date = str(cont.get("prev_date") or "").strip()
+    prev_count = int(cont.get("prev_count_7d") or 0)
+    prev_summary = clip_sentence(str(cont.get("prev_summary") or "").strip(), 40)
+    prev_url = str(cont.get("prev_url") or "").strip()
+    parts = [f"上次 {prev_date}（近 7 日第 {prev_count} 次）"]
+    if prev_summary:
+        parts.append(f"上次结论：{prev_summary}")
+    if prev_url:
+        parts.append(f"[上次原文]({prev_url})")
+    return "- **续**：" + " · ".join(parts)
+
+
 def _render_article_full(
     index: int,
     article: dict[str, Any],
@@ -772,6 +809,11 @@ def _render_article_full(
             f"（市场：{'、'.join(article['markets'])}）" if article["markets"] else ""
         )
         lines.append(f"- **相关股票**：{stock_str}{market_str}")
+
+    # V2.1 D 跨日主线轻量：仅详写文章在「相关股票」行后渲染「续」行（零 LLM）
+    cont = article.get("continuation")
+    if cont and int(cont.get("prev_count_7d") or 0) >= 1:
+        lines.append(_render_continuation_line(cont))
 
     if article["truncated"]:
         lines.append(
@@ -1003,27 +1045,24 @@ def _fallback_compute_metrics(
     )
     title_trunc_ratio = round(title_trunc_cnt / total_arts, 4) if total_arts else 0.0
 
-    # 5. 元信息行占比
+    # 5. 元信息行占比（V2.1 C 新口径：只统计冗余元信息行，排除必需行）
     non_empty_lines = [ln for ln in md_text.splitlines() if ln.strip()]
-    meta_prefixes = (
-        "- **作者**",
-        "- **相关股票**",
-        "- **可核数据**",
-        "- **长文截断**",
-        "- **降级**",
-        "- **字数**",
-        "- **评分**",
-        "- **链接**",
-        "*报告生成时间",
-        "*分析模型",
-        "*爬取状态",
-    )
-    meta_lines = sum(
-        1 for ln in non_empty_lines if ln.strip().startswith(meta_prefixes)
-    )
-    meta_line_ratio = (
-        round(meta_lines / len(non_empty_lines), 4) if non_empty_lines else 0.0
-    )
+    required_lines = 0
+    redundant_lines = 0
+    for ln in non_empty_lines:
+        st = ln.strip()
+        if st.startswith(META_REQUIRED_PREFIXES) or st.startswith("**可核数据："):
+            required_lines += 1
+        elif (
+            st.startswith(META_REDUNDANT_PREFIXES)
+            or re.match(META_ANALYSIS_HEADER_RE, st)
+            or re.match(META_SUMMARY_LINE_RE, st)
+            or (model_name and model_name in st and not st.startswith("*分析模型"))
+        ):
+            redundant_lines += 1
+    total_lines = len(non_empty_lines)
+    meta_line_ratio = round(redundant_lines / total_lines, 4) if total_lines else 0.0
+    meta_required_ratio = round(required_lines / total_lines, 4) if total_lines else 0.0
 
     # 6. 逐字重复率 & 重复长句（≥20字完全相同句）
     sentences = [
@@ -1071,6 +1110,7 @@ def _fallback_compute_metrics(
         "title_truncated_count": title_trunc_cnt,
         "title_truncated_ratio": title_trunc_ratio,
         "meta_line_ratio": meta_line_ratio,
+        "meta_required_ratio": meta_required_ratio,
         "reference_valid_count": len(ref_valid),
         "reference_summary_rendered_count": len(ref_with_sum),
         "reference_summary_render_ratio": ref_ratio,
@@ -1672,6 +1712,15 @@ def render_report_v2(
     md_text = _assemble(metrics)
     # 最终以成稿复算一遍，保证 metrics 与落盘 md 逐字节一致
     metrics = _compute_metrics(md_text, norm_articles, model_name, llm_stats_dict)
+
+    # V2.1 D 观察指标：详写文章（非薄日）被打「续」标记的篇数（必读 + 值得关注主篇）
+    continuation_marked_count = 0
+    if not thin_day:
+        for a in list(must_read_list) + [g["primary"] for g in wr_groups]:
+            cont = a.get("continuation")
+            if cont and int(cont.get("prev_count_7d") or 0) >= 1:
+                continuation_marked_count += 1
+    metrics["continuation_marked_count"] = continuation_marked_count
 
     # 组装 dedupe_hits（合并 W-A 传入与渲染层统计）
     hits: dict[str, Any] = {

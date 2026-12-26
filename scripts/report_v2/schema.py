@@ -72,6 +72,10 @@ DEFAULT_REPORT_V2_CONFIG: dict[str, Any] = {
         "reference_summary_max_chars": 40,
         "long_sentence_min_chars": 20,
     },
+    "crossday": {
+        "enabled": True,
+        "history_days": 7,
+    },
 }
 
 
@@ -88,12 +92,13 @@ def load_report_v2_config(config_path: Path | str | None = None) -> dict[str, An
         "version": DEFAULT_REPORT_V2_CONFIG["version"],
         "selection": dict(DEFAULT_REPORT_V2_CONFIG["selection"]),
         "dedupe": dict(DEFAULT_REPORT_V2_CONFIG["dedupe"]),
+        "crossday": dict(DEFAULT_REPORT_V2_CONFIG["crossday"]),
     }
     if config_path.exists():
         with open(config_path, encoding="utf-8") as f:
             loaded = yaml.safe_load(f) or {}
         if isinstance(loaded, dict):
-            for section in ("selection", "dedupe"):
+            for section in ("selection", "dedupe", "crossday"):
                 if isinstance(loaded.get(section), dict):
                     merged[section].update(loaded[section])
             if "version" in loaded:
@@ -194,6 +199,7 @@ class ArticleResultV2:
     mock: bool = False
     reference_summary: str = ""
     merged_into: str | None = None
+    continuation: dict[str, Any] | None = None
 
     def demoted_label(self) -> str:
         """返回降级原因的中文说明（无降级时返回空串）。"""

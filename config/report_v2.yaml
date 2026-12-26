@@ -23,6 +23,12 @@ dedupe:
   # 重复长句统计的最小句子长度
   long_sentence_min_chars: 20
 
+crossday:
+  # V2.1 D 跨日主线轻量开关：true 读近 7 日 {date}.json 并渲染「续」行；false 1 行回退 V2.0（零历史、零标记）
+  enabled: true
+  # 回溯窗口天数
+  history_days: 7
+
 metrics_targets:
   duplicate_char_ratio_max: 0.03
   title_truncated_ratio_max: 0.10
